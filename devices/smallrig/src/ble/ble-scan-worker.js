@@ -1,4 +1,4 @@
-// Processus enfant dédié au scan BLE de découverte (bouton "Scanner" de l'UI).
+// Processus enfant dédié au scan BLE de découverte (commande `klixa-smallrig scan`).
 //
 // Pourquoi un processus séparé : sur certaines machines Windows, l'appel natif de
 // scan (SimpleBLE -> WinRT BluetoothLEAdvertisementWatcher) peut rester bloqué

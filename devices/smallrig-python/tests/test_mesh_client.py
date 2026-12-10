@@ -78,6 +78,62 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(harness.ble.proxy_opens, 1)  # une seule session GATT réutilisée
         self.assertEqual(lamp.proxy_filter, [1])  # le filtre Proxy ne laisse passer que le provisioner
 
+    def _command_after_lock_held(self, held_for_s):
+        """Une commande attend son tour derrière une opération qui tient le Bluetooth `held_for_s` secondes."""
+        lamp = FakeLamp()
+        harness = Harness(lamp)
+        clock = [0.0]
+        harness.client._clock = lambda: clock[0]
+
+        async def scenario():
+            await harness.client._operation_lock.acquire()
+            command = asyncio.create_task(harness.client.set_power([lamp.device_uuid.hex()], on=True))
+            await asyncio.sleep(0)
+            clock[0] = held_for_s
+            harness.client._operation_lock.release()
+            try:
+                return await command
+            finally:
+                await harness.client.stop()
+
+        return lamp, scenario
+
+    def test_a_lamp_command_left_in_the_queue_past_its_deadline_is_dropped_without_emitting(self):
+        lamp, scenario = self._command_after_lock_held(6.0)
+        with self.assertRaises(mesh_client.MeshError) as caught:
+            run(scenario())
+        self.assertEqual(caught.exception.code, "SMALLRIG_COMMAND_EXPIRED")
+        self.assertEqual(lamp.received_lq, [])
+
+    def test_a_lamp_command_taken_before_its_deadline_is_sent(self):
+        lamp, scenario = self._command_after_lock_held(4.0)
+        results = run(scenario())
+        self.assertTrue(results[0]["ok"], results)
+        self.assertEqual(lamp.received_lq, [lq.encode_lum_on()])
+
+    def test_stop_goes_before_waiting_commands_and_the_client_stays_usable(self):
+        lamp = FakeLamp()
+        harness = Harness(lamp)
+        uuid = lamp.device_uuid.hex()
+
+        async def scenario():
+            await harness.client._operation_lock.acquire()
+            waiting = asyncio.create_task(harness.client.set_power([uuid], on=True))
+            await asyncio.sleep(0)
+            stopping = asyncio.create_task(harness.client.stop())
+            await asyncio.sleep(0)
+            harness.client._operation_lock.release()
+            with self.assertRaises(mesh_client.MeshError) as caught:
+                await waiting
+            await stopping
+            self.assertEqual(caught.exception.code, "SMALLRIG_STOPPING")
+            after = await harness.client.set_power([uuid], on=False)
+            await harness.client.stop()
+            return after
+
+        self.assertTrue(run(scenario())[0]["ok"])
+        self.assertEqual(lamp.received_lq, [lq.encode_lum_off()])
+
     def test_sequence_numbers_are_persisted_before_each_new_block_and_never_reused(self):
         lamp = FakeLamp()
         harness = Harness(lamp)
@@ -291,6 +347,34 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(lamp.received_lq, [lq.encode_hsi(32, 100, 60), lq.encode_cct(4000, 85, 0),
                                             lq.encode_lum_level(30), lq.encode_lum_on(), lq.encode_fx(5, 0, 0),
                                             lq.encode_lum_off()])
+
+    def test_a_persistence_failure_only_fails_the_current_operation_and_the_next_one_retries(self):
+        lamp = FakeLamp()
+        state = make_state(lamp)
+        ble = FakeBle([lamp], lambda: controller._state)
+        writes = []
+        fail_next = [True]
+
+        async def write(json_state):
+            if fail_next[0]:
+                fail_next[0] = False
+                raise PermissionError(13, "Accès refusé (antivirus)")
+            writes.append(json_state)
+
+        controller = LampController(mesh_state_json=store.serialize_mesh_state(state), ble=ble, on_state_change=write)
+        uuid = lamp.device_uuid.hex()
+
+        async def scenario():
+            with self.assertRaises(LampCommandError) as caught:
+                await controller.forget(uuid, force_local=True)
+            self.assertEqual(caught.exception.code, "SMALLRIG_STATE_PERSIST_FAILED")
+            self.assertEqual(len(controller.list()), 1)  # lisible, et la lampe n'est pas oubliée
+            await controller.forget(uuid, force_local=True)
+            self.assertEqual(controller.list(), [])
+            await controller.stop()
+
+        run(scenario())
+        self.assertGreaterEqual(len(writes), 1)
 
     def test_get_state_returns_the_last_written_state_for_restoration(self):
         lamp, controller = self.make()

@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { aesCcmDecrypt, aesCcmEncrypt } from '../src/ble/mesh-crypto.js';
@@ -43,9 +41,8 @@ if (process.platform === 'win32' && process.arch === 'x64') {
   );
 }
 
-// Electron utilise BoringSSL et n'expose pas AES-CCM via node:crypto. Ce KAT doit
-// donc tourner dans les deux runtimes afin d'empêcher qu'un build valide le BLE mais
-// échoue seulement au dernier échange cryptographique du provisioning réel.
+// Vecteur connu AES-CCM : vérifie que le runtime sait faire le dernier échange
+// cryptographique du provisioning réel, avant d'aller jusqu'à une lampe.
 const ccmKey = Buffer.from('0102030405060708090a0b0c0d0e0f10', 'hex');
 const ccmNonce = Buffer.from('00112233445566778899aabbcc', 'hex');
 const ccmPlaintext = Buffer.from('2433040000006464', 'hex');
@@ -60,24 +57,4 @@ for (const [micLength, expectedMic] of [[4, '1c0c6073'], [8, '0a8a4266bf76afbd']
   );
 }
 
-const runtime = process.versions.electron
-  ? `Electron ${process.versions.electron} / Node ${process.versions.node}`
-  : `Node ${process.versions.node}`;
-console.log(`webbluetooth 3.7.0 et AES-CCM chargés et vérifiés sous ${runtime} (${process.platform}-${process.arch})`);
-
-const nodeOnly = process.argv.includes('--node-only');
-const electronChild = process.argv.includes('--electron-child') || Boolean(process.versions.electron);
-if (!nodeOnly && !electronChild) {
-  const require = createRequire(import.meta.url);
-  const electronPath = require('electron');
-  const child = spawnSync(electronPath, [scriptPath, '--electron-child'], {
-    cwd: projectRoot,
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-    stdio: 'inherit',
-    timeout: 30000,
-    windowsHide: true
-  });
-
-  if (child.error) throw child.error;
-  assert.equal(child.status, 0, `Le smoke test Electron a échoué${child.signal ? ` (${child.signal})` : ''}`);
-}
+console.log(`webbluetooth 3.7.0 et AES-CCM chargés et vérifiés sous Node ${process.versions.node} (${process.platform}-${process.arch})`);

@@ -1,8 +1,8 @@
 // État persistant du réseau mesh (CDB simplifié, cf. RM75_SPEC_DEV.md §6/§10) :
 // NetKey, AppKey, IVIndex, SEQ (avec réservation par blocs), et la liste des nœuds
 // provisionnés (DevKey + adresse unicast + UUID). Fonctions pures sur un objet JS —
-// aucune dépendance filesystem/Electron ici (cf. index.js pour le branchement de la
-// persistance réelle, mêmes principes que desktop/config-store.js pour Hue).
+// aucune dépendance filesystem ici (persistance réelle : state-file.js, branchée par
+// cli.js via `onStateChange` de lamps.js).
 
 import { randomBytes } from './mesh-crypto.js';
 

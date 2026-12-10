@@ -156,9 +156,8 @@ export async function runProvisioning({
     const sessionNonce = sessionNonceFull.subarray(sessionNonceFull.length - 13); // 13 derniers octets
     const deviceKey = k1(ecdhSecret, provisioningSalt, Buffer.from('prdk', 'ascii'));
 
-    // Préparer entièrement le PDU chiffré AVANT de journaliser la DevKey. Certaines
-    // distributions Electron ne proposent pas AES-CCM dans leur backend crypto : si la
-    // préparation échoue, rien n'a été persisté et la lampe est encore assurément non
+    // Préparer entièrement le PDU chiffré AVANT de journaliser la DevKey : si la
+    // préparation échoue (runtime crypto incomplet, cf. mesh-crypto.js#aesCcmEncrypt), rien n'a été persisté et la lampe est encore assurément non
     // provisionnée. L'invariant durable reste inchangé : journal puis send(DATA).
     const plaintext = encodeProvisioningDataPlaintext({ netKey, keyIndex, flags: 0, ivIndex, unicastAddress: resolvedUnicastAddress });
     const { ciphertext, mic } = encryptProvisioningData(sessionKey, sessionNonce, plaintext, 8);

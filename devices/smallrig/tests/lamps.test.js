@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   assertLightCommandResults,
+  createLampController,
   baselineToPayload,
   FX_MODES,
   hueSatToHex,
   mergeBaseline
 } from '../src/lamps.js';
 import { hexToHueSat } from '../src/ble/color-convert.js';
+import { addNode, createEmptyMeshState, ensureNetworkKeys, serializeMeshState } from '../src/ble/mesh-store.js';
 import { buildLightElements, createCommandHandler } from '../src/elements.js';
 import { loadConfig } from '../src/config.js';
 
@@ -81,4 +83,107 @@ test('loadConfig : défauts et surcharges par l’environnement', () => {
   assert.equal(custom.companionUrl, 'ws://192.168.1.30:8786/devices/ws');
   assert.equal(custom.deviceToken, 'kxd_x');
   assert.equal(custom.maxLamps, 5);
+});
+
+test('createLampController : un échec de persistance ne bloque que l’opération en cours, la suivante retente', async () => {
+  const state = createEmptyMeshState();
+  ensureNetworkKeys(state);
+  for (const [uuid, address] of [['a'.repeat(32), 2], ['b'.repeat(32), 4]]) {
+    addNode(state, { uuid, unicastAddress: address, elementCount: 2, deviceKey: Buffer.alloc(16, 1), configurationStatus: 'configured' });
+  }
+  state.nextUnicastAddress = 6;
+  const writes = [];
+  let failNext = true;
+  const lamps = createLampController({
+    meshStateJson: serializeMeshState(state),
+    onStateChange: async (json) => {
+      if (failNext) {
+        failNext = false;
+        throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+      }
+      writes.push(JSON.parse(json));
+    }
+  });
+
+  await assert.rejects(lamps.forget('b'.repeat(32), { forceLocal: true }), { code: 'SMALLRIG_STATE_PERSIST_FAILED' });
+  // État en mémoire inchangé (la lampe n'est pas oubliée), et toujours lisible.
+  assert.equal(lamps.list().length, 2);
+  await lamps.forget('b'.repeat(32), { forceLocal: true });
+  assert.ok(writes.length >= 1, 'la persistance doit être retentée');
+  assert.deepEqual(writes.at(-1).nodes.map((node) => node.uuid), ['a'.repeat(32)]);
+  assert.deepEqual(lamps.list().map((lamp) => lamp.uuid), ['a'.repeat(32)]);
+  await lamps.stop();
+});
+
+// Faux mesh-client : enregistre les commandes, lectures d'état programmables.
+function createFakeClient({ readStatus, readCapacity } = {}) {
+  const calls = [];
+  const ok = (uuids) => uuids.map((uuid) => ({ ok: true, uuid }));
+  const client = {
+    calls,
+    listNodes: () => [{ uuid: 'u1', name: 'Bureau' }],
+    setPower: async (uuids, options) => { calls.push(['power', options]); return ok(uuids); },
+    setHsi: async (uuids, options) => { calls.push(['hsi', options]); return ok(uuids); },
+    setCct: async (uuids, options) => { calls.push(['cct', options]); return ok(uuids); },
+    setFx: async (uuids, options) => { calls.push(['fx', options]); return ok(uuids); },
+    readStatus: readStatus || (async () => { throw new Error('Délai dépassé'); }),
+    readCapacity: readCapacity || (async () => { throw new Error('Délai dépassé'); }),
+    stop: async () => {}
+  };
+  return { client, createClient: () => client };
+}
+
+test('createLampController : sélection effet / couleur / température / allumage et baseline restituée', async () => {
+  const { client, createClient } = createFakeClient();
+  const lamps = createLampController({ createClient });
+
+  await lamps.setState('u1', { on: true, color: '#00ff00', brightness: 40 });
+  assert.deepEqual(client.calls.at(-1), ['hsi', { hue: 120, sat: 100, intensity: 40 }]);
+  assert.deepEqual(await lamps.getState('u1'), { on: true, color: '#00FF00', brightness: 40 });
+
+  await lamps.setState('u1', { on: true, fx: '4', color: '#FF0000' });
+  assert.deepEqual(client.calls.at(-1), ['fx', { mode: 4, param1: 0, param2: 0 }]);
+  assert.deepEqual(await lamps.getState('u1'), { on: true, fx: '4' });
+
+  await lamps.setState('u1', { on: true, kelvin: 99999 });
+  assert.deepEqual(client.calls.at(-1), ['cct', { kelvin: 10000, intensity: 85, gm: 0 }]);
+
+  await lamps.setState('u1', { on: false });
+  assert.deepEqual(client.calls.at(-1), ['power', { on: false }]);
+  assert.deepEqual(await lamps.getState('u1'), { on: false });
+
+  await assert.rejects(lamps.setState('u1', { on: true, fx: '13' }), /Effet inconnu/);
+  await assert.rejects(lamps.setState('inconnue', { on: true }), /Lampe inconnue/);
+});
+
+test('createLampController : #000000 éteint la lampe au lieu de l’allumer en blanc', async () => {
+  const { client, createClient } = createFakeClient();
+  const lamps = createLampController({ createClient });
+
+  await lamps.setState('u1', { on: true, color: '#000000', brightness: 70 });
+  assert.deepEqual(client.calls, [['power', { on: false }]]);
+  assert.deepEqual(await lamps.getState('u1'), { on: false });
+
+  // Un effet matériel garde la priorité sur la couleur.
+  await lamps.setState('u1', { on: true, color: '#000000', fx: '2' });
+  assert.deepEqual(client.calls.at(-1), ['fx', { mode: 2, param1: 0, param2: 0 }]);
+});
+
+test('createLampController : deux lectures ratées ne fabriquent pas d’état d’avant et ne sont pas mises en cache', async () => {
+  let failing = true;
+  const { createClient } = createFakeClient({
+    readStatus: async () => {
+      if (failing) throw new Error('Délai dépassé');
+      return { type: 'hsi', hue: 200, sat: 80, intensity: 55 };
+    },
+    readCapacity: async () => {
+      if (failing) throw new Error('Délai dépassé');
+      return { poweredOn: true };
+    }
+  });
+  const lamps = createLampController({ createClient });
+
+  assert.deepEqual(await lamps.getState('u1'), {});
+  failing = false;
+  assert.deepEqual(await lamps.getState('u1'), { on: true, color: hueSatToHex(200, 80), brightness: 55 });
 });

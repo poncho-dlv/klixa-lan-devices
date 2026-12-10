@@ -23,7 +23,7 @@ from klixa_smallrig import store  # noqa: E402
 from klixa_smallrig.agent import build_agent  # noqa: E402
 from klixa_smallrig.ble import LampAdvertisement, parse_lamp_advertisement, uuid_string  # noqa: E402
 from klixa_smallrig.config import load_config, load_dotenv  # noqa: E402
-from klixa_smallrig.state_file import atomic_write, load_persisted_state  # noqa: E402
+from klixa_smallrig.state_file import atomic_write, load_persisted_state, make_state_writer  # noqa: E402
 
 
 class FakeCompanion:
@@ -169,6 +169,72 @@ class ColorTests(unittest.TestCase):
             lamps_module.assert_light_command_results("Test", "u", [[]])
 
 
+class FakeMeshClient:
+    """Faux client mesh : enregistre les commandes, lectures d'état programmables."""
+
+    def __init__(self):
+        self.calls, self.failing_reads = [], True
+
+    def list_nodes(self):
+        return [{"uuid": "u1", "name": "Bureau"}]
+
+    async def set_power(self, uuids, on, level=None):
+        self.calls.append(("power", on))
+        return [{"ok": True, "uuid": uuid} for uuid in uuids]
+
+    async def set_hsi(self, uuids, hue, sat, intensity):
+        self.calls.append(("hsi", hue, sat, intensity))
+        return [{"ok": True, "uuid": uuid} for uuid in uuids]
+
+    async def set_fx(self, uuids, mode, param1, param2):
+        self.calls.append(("fx", mode))
+        return [{"ok": True, "uuid": uuid} for uuid in uuids]
+
+    async def read_status(self, uuid, **_):
+        if self.failing_reads:
+            raise TimeoutError("Délai dépassé")
+        return {"type": "hsi", "hue": 200, "sat": 80, "intensity": 55}
+
+    async def read_capacity(self, uuid, **_):
+        if self.failing_reads:
+            raise TimeoutError("Délai dépassé")
+        return {"powered_on": True}
+
+
+def make_controller_with_fake_client():
+    ble = SimpleNamespace(scan_for_lamp_advertisements=None, open_provisioning_connection=None,
+                          open_proxy_connection=None, wait_for_proxy_advertisement=None)
+    controller = lamps_module.LampController(ble=ble)
+    controller.client = FakeMeshClient()
+    return controller
+
+
+class LampControllerTests(unittest.TestCase):
+    def test_black_turns_the_lamp_off_instead_of_white(self):
+        controller = make_controller_with_fake_client()
+
+        async def scenario():
+            await controller.set_state("u1", {"on": True, "color": "#000000", "brightness": 70})
+            after_black = await controller.get_state("u1")
+            await controller.set_state("u1", {"on": True, "color": "#000000", "fx": "2"})  # l'effet garde la priorité
+            return after_black
+
+        self.assertEqual(run(scenario()), {"on": False})
+        self.assertEqual(controller.client.calls, [("power", False), ("fx", 2)])
+
+    def test_failed_snapshot_reads_give_no_state_and_are_not_cached(self):
+        controller = make_controller_with_fake_client()
+
+        async def scenario():
+            first = await controller.get_state("u1")
+            controller.client.failing_reads = False
+            return first, await controller.get_state("u1")
+
+        first, second = run(scenario())
+        self.assertEqual(first, {})
+        self.assertEqual(second, {"on": True, "color": lamps_module.hue_sat_to_hex(200, 80), "brightness": 55})
+
+
 class ConfigAndStateFileTests(unittest.TestCase):
     def test_config_defaults_and_overrides(self):
         config = load_config({})
@@ -207,6 +273,44 @@ class ConfigAndStateFileTests(unittest.TestCase):
             file.write_text("", encoding="utf-8")
             with self.assertRaises(RuntimeError):
                 load_persisted_state(file)
+
+    def test_state_file_retries_a_briefly_refused_rename(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "state.json"
+            refusals = [2]
+
+            def replace(source, target):
+                if refusals[0]:
+                    refusals[0] -= 1
+                    raise PermissionError(13, "Accès refusé (OneDrive)")
+                os.replace(source, target)
+
+            atomic_write(file, '{"a": 1}\n', replace=replace, sleep=lambda _s: None)
+            self.assertEqual(load_persisted_state(file), '{"a": 1}')
+            self.assertEqual([p.name for p in file.parent.iterdir()], ["state.json"])
+
+    def test_state_file_gives_up_after_retries_or_at_once_on_a_lasting_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "state.json"
+            calls = [0]
+
+            def busy(_source, _target):
+                calls[0] += 1
+                raise PermissionError(13, "Accès refusé")
+
+            with self.assertRaises(PermissionError):
+                atomic_write(file, "{}", replace=busy, delays=(0, 0, 0), sleep=lambda _s: None)
+            self.assertEqual(calls[0], 4)
+            calls[0] = 0
+
+            def full(_source, _target):
+                calls[0] += 1
+                raise OSError(28, "No space left on device")
+
+            with self.assertRaises(OSError):
+                atomic_write(file, "{}", replace=full, sleep=lambda _s: None)
+            self.assertEqual(calls[0], 1)
+            self.assertEqual(list(Path(folder).iterdir()), [])
 
     def test_node_written_state_is_readable(self):
         """Le format est celui de la version Node.js : un fichier produit par l'une est relu par l'autre."""
@@ -247,3 +351,26 @@ class AdvertisementTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StateWriterOrderTests(unittest.TestCase):
+    """Deux instantanés écrits ensemble : le fichier doit finir sur le dernier (borne SEQ la plus récente)."""
+
+    def test_ecritures_sur_disque_dans_l_ordre_des_appels(self):
+        import threading
+        import time as _time
+        finished = []
+        lock = threading.Lock()
+
+        def slow_first(_file, content):
+            _time.sleep(0.08 if "H1" in content else 0.005)
+            with lock:
+                finished.append(content.strip())
+
+        write = make_state_writer("etat.json", write_file=slow_first)
+
+        async def scenario():
+            await asyncio.gather(write("H1"), write("H2"))
+
+        asyncio.run(scenario())
+        self.assertEqual(finished, ["H1", "H2"])

@@ -33,7 +33,7 @@ Klixa (cloud) ⇄ Klixa Companion ⇄ ce script ⇄ (Bluetooth Mesh) ⇄ lampes 
 ```bash
 npm install
 npm run build:webbluetooth:win     # Windows uniquement
-cp .env.example .env               # puis renseigner DEVICE_TOKEN
+cp .env.example .env               # puis renseigner DEVICE_TOKEN (sous Linux : install -m 600 .env.example .env)
 ```
 
 Dans l'app **Klixa Companion** : activer « Autoriser les appareils LAN à se connecter », ouvrir la page
@@ -59,7 +59,10 @@ npm run cli -- forget <uuid> [--force]     # oublier une lampe
 npm run cli -- status <uuid>               # état et batterie
 ```
 
-**Un seul processus à la fois** utilise l'état mesh : arrêtez `run` avant `pair`, `forget` ou `reconfigure`.
+**Un seul processus à la fois** utilise l'état mesh : arrêtez `run` avant `pair`, `forget`, `reconfigure` ou
+`status`. Un verrou (`<fichier d'état>.lock`) l'impose : la commande refuse de démarrer en nommant le processus qui
+tient l'état. `list` et `scan` restent possibles pendant `run`. Le verrou est partagé avec la version Python (même
+fichier d'état par défaut). Celui d'un processus arrêté brutalement est repris automatiquement sur la même machine.
 
 Pour démarrer avec la machine : tâche planifiée Windows (« à l'ouverture de session », commande
 `npm run start` dans ce dossier) ou service `systemd` sous Linux.

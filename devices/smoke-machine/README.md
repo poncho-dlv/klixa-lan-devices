@@ -19,7 +19,7 @@ sudo apt update && sudo apt install -y python3 python3-pip
 mkdir -p ~/klixa-device-agent && cd ~/klixa-device-agent
 # Copier ici : smoke_relay.py, klixa_device_agent.py, requirements.txt, .env.example
 pip3 install -r requirements.txt --break-system-packages
-cp .env.example .env     # puis renseigner COMPANION_URL et DEVICE_TOKEN
+install -m 600 .env.example .env   # lisible par vous seul (token) ; puis renseigner COMPANION_URL et DEVICE_TOKEN
 python3 smoke_relay.py
 ```
 
@@ -48,8 +48,14 @@ fumée` / `trigger` et la durée de l'impulsion.
 
 ## Garde-fous
 
-- Durée **bornée** à `[SMOKE_MIN_MS, SMOKE_MAX_MS]` (50–1500 ms par défaut) : Klixa ne peut pas laisser le relais
-  fermé.
+- Durée **bornée** à `[SMOKE_MIN_MS, SMOKE_MAX_MS]` (50–1500 ms par défaut, plafond dur de 4000 ms) : Klixa ne
+  peut pas laisser le relais fermé. Une configuration incohérente (min > max, durée par défaut hors bornes,
+  plafond dépassé) fait refuser le démarrage, avant d'ouvrir le GPIO.
+- **Cadence limitée**, ici et nulle part ailleurs (ni Klixa ni le compagnon ne limitent la fréquence des
+  déclenchements) : repos minimal de `SMOKE_COOLDOWN_MS` (2 s) après chaque impulsion, et au plus
+  `SMOKE_MAX_ON_MS_PER_MINUTE` (6 s) de relais fermé sur 60 s glissantes. Au-delà, la commande échoue
+  (« Refroidissement en cours », « Budget de fumée atteint ») sans toucher au relais : une rafale de follows
+  ou un raid donne quelques bouffées, pas une machine bloquée en marche.
 - **Une seule impulsion à la fois** : une commande reçue pendant une impulsion échoue (« Impulsion déjà en cours »)
   au lieu de s'empiler.
 - Le relais retombe à `off` dans un `finally`, même en cas d'erreur pendant l'impulsion (pas de garde contre un

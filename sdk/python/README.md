@@ -2,10 +2,10 @@
 
 `klixa_device_agent.py` : client du protocole des appareils LAN (connexion WebSocket sortante vers le compagnon
 Klixa, annonce des éléments, exécution des commandes, reconnexion automatique). Une seule dépendance :
-`websockets`.
+`websockets` (version 13 ou plus).
 
 ```bash
-pip install websockets
+pip install "websockets>=13"
 ```
 
 Copiez le fichier à côté de votre script.

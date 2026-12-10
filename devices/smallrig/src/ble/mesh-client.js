@@ -1,13 +1,14 @@
 // Orchestrateur mesh : combine crypto, network-layer, transport-layer, proxy-pdu,
 // provisioning et lq-protocol par-dessus le transport BLE réel (ble-transport.js) pour
 // offrir une API haut niveau — scan, provisioning, configuration, envoi de commandes,
-// lecture d'état — consommée par index.js (les commandes `smallrig.*`).
+// lecture d'état — consommée par lamps.js (contrôleur des lampes de l'agent).
 //
 // [Couche la moins testable en CI] Un firmware RM75 simulé couvre le parcours complet
 // (provisioning, configuration, commandes et reprises), mais la validation radio du
 // correctif GATT reste nécessaire sur une lampe physique.
 
 import { createLogger } from '../logger.js';
+import { GATT_DISCONNECTED_CODE } from './gatt-errors.js';
 import {
   CONFIG_OPCODE,
   decodeAccessOpcode,
@@ -487,7 +488,7 @@ export function createMeshClient({
   getState,
   persistState,
   scanForLampAdvertisements,
-  // Scan utilisé UNIQUEMENT par discover() (bouton "Scanner" de l'UI, affichage pur —
+  // Scan utilisé UNIQUEMENT par discover() (commande `klixa-smallrig scan`, affichage pur —
   // pas de connexion GATT derrière). Peut être isolé dans un processus séparé
   // (cf. ble-transport.js#scanForLampAdvertisements côté isolé) sans casser
   // provision()/ensureProxySession(), qui ont besoin d'un handle `device` réel pour se
@@ -499,18 +500,58 @@ export function createMeshClient({
   waitForProxyAdvertisement,
   runProvisioningFn = runProvisioning,
   seqBlockSize = 100,
-  provisionerAddress: forcedProvisionerAddress
+  provisionerAddress: forcedProvisionerAddress,
+  // Délai au-delà duquel une commande de lampe encore en file n'est plus exécutée : le
+  // compagnon l'a abandonnée (DEVICE_TIMEOUT, 5 s par défaut), la jouer plus tard ne
+  // ferait que rejouer un flash périmé. 0 = pas d'échéance.
+  commandDeadlineMs = 5000,
+  now = Date.now
 }) {
   const scanForDisplayFn = scanForDisplay || scanForLampAdvertisements;
   let proxySession = null;
   let proxyConn = null;
   const nodeResponseChains = new Map();
   let operationChain = Promise.resolve();
+  let stopping = false;
+  // Échéance de la commande de lampe en cours (la file est exclusive : une seule à la fois).
+  let activeCommandExpiresAt = null;
 
   function enqueueOperation(task) {
     const queued = operationChain.then(task);
     operationChain = queued.catch(() => {});
     return queued;
+  }
+
+  // Commande de lampe (set/lecture) : abandonnée sans rien émettre si son tour arrive après
+  // son échéance ou pendant l'arrêt. Une reconnexion BLE lente (scan de 8 s, ouverture de
+  // worker jusqu'à 50 s) ne fait donc plus s'empiler des commandes rejouées en différé.
+  function enqueueCommand(task) {
+    const enqueuedAt = now();
+    return enqueueOperation(async () => {
+      if (stopping) {
+        const error = new Error('Arrêt en cours : commande abandonnée');
+        error.code = 'SMALLRIG_STOPPING';
+        throw error;
+      }
+      activeCommandExpiresAt = commandDeadlineMs > 0 ? enqueuedAt + commandDeadlineMs : null;
+      try {
+        assertCommandFresh();
+        return await task();
+      } finally {
+        activeCommandExpiresAt = null;
+      }
+    });
+  }
+
+  // Vérifiée avant de prendre son tour ET juste avant d'émettre (après un éventuel
+  // rétablissement de session Proxy, qui peut à lui seul dépasser l'échéance).
+  function assertCommandFresh() {
+    if (activeCommandExpiresAt === null) return;
+    const lateMs = now() - activeCommandExpiresAt;
+    if (lateMs <= 0) return;
+    const error = new Error(`Commande abandonnée : échéance de ${commandDeadlineMs} ms dépassée (Bluetooth occupé par une reconnexion), rien n'a été émis`);
+    error.code = 'SMALLRIG_COMMAND_EXPIRED';
+    throw error;
   }
 
   function seqAllocator() {
@@ -611,7 +652,7 @@ export function createMeshClient({
 
   async function ensureProxySession() {
     if (proxySession?.connected) return proxySession;
-    // Mutex : deux commandes simultanées (index.js pilote les lampes en concurrence)
+    // Mutex : deux commandes simultanées (l'agent exécute les commandes du compagnon en concurrence)
     // ne doivent pas ouvrir deux connexions GATT en parallèle vers la même lampe — la
     // seconde échouerait (un périphérique BLE n'accepte qu'un central à la fois) et la
     // première resterait ouverte sans être référencée.
@@ -745,7 +786,7 @@ export function createMeshClient({
 
     // Tous les scans et toute la session GATT sont exécutés dans des processus Node
     // dédiés. Chaque tentative refait un scan puis ouvre un worker neuf : aucun handle
-    // WinRT périmé et aucun appel natif ne restent dans le processus Electron.
+    // WinRT périmé et aucun appel natif ne restent dans le processus principal.
     const PROVISION_ATTEMPTS = 3;
     let conn = null;
     let target = null;
@@ -1159,25 +1200,41 @@ export function createMeshClient({
   async function sendLqToNode(node, lqFrame) {
     const state = getState();
     const session = await ensureProxySession();
+    assertCommandFresh();
     const appKey = appKeyBuffer(state);
     const aid = deriveAppKeyAid(appKey);
     const accessPayload = buildVendorAccessPayload(lqFrame);
     const dst = node.vendorElementAddress ?? node.unicastAddress;
-    await session.send({
-      seqAllocator: seqAllocator(),
-      src: forcedProvisionerAddress ?? state.provisionerAddress,
-      dst,
-      key: appKey,
-      keyType: 'app',
-      aid,
-      accessPayload
-    });
+    try {
+      await session.send({
+        seqAllocator: seqAllocator(),
+        src: forcedProvisionerAddress ?? state.provisionerAddress,
+        dst,
+        key: appKey,
+        keyType: 'app',
+        aid,
+        accessPayload
+      });
+    } catch (err) {
+      await dropDeadProxySession(session, err);
+      throw err;
+    }
+  }
+
+  // Une écriture refusée parce que la lampe Proxy a décroché ne doit pas laisser la
+  // session en place : sinon chaque commande suivante la réutilise et échoue, pour
+  // TOUTES les lampes, jusqu'au redémarrage (revue 2026-12, constat critique). On ne
+  // ferme que la session morte (pas une session saine partagée par une commande
+  // concurrente, ni une session déjà remplacée).
+  async function dropDeadProxySession(session, err) {
+    if (proxySession !== session) return;
+    if (err?.code === GATT_DISCONNECTED_CODE || !session.connected) await closeProxy();
   }
 
   // `closeOnTimeout` casse volontairement toute la session Proxy après un échec de
   // lecture (cf. commentaire ci-dessous) : correct, mais un lecteur BEST-EFFORT à
-  // haute fréquence (snapshot avant blink, cf. index.js#snapshotLightState, appelé à
-  // CHAQUE alerte/test) transformait un simple timeout de lecture en re-scan + re-connexion
+  // haute fréquence (état d'avant une alerte, cf. lamps.js#getState, demandé par le
+  // compagnon à CHAQUE alerte/test) transformait un simple timeout de lecture en re-scan + re-connexion
   // complète (plusieurs secondes) pour la commande suivante, y compris une commande
   // d'écriture (couleur) qui n'a elle-même jamais besoin de teardown. Un appelant qui
   // n'a pas besoin de cette garantie (résultat déjà toléré `null` en cas d'échec) peut
@@ -1187,6 +1244,7 @@ export function createMeshClient({
     return withNodeResponseLock(nodeAddress, async () => {
       const state = getState();
       const session = await ensureProxySession();
+      assertCommandFresh();
       const appKey = appKeyBuffer(state);
       const aid = deriveAppKeyAid(appKey);
       const src = forcedProvisionerAddress ?? state.provisionerAddress;
@@ -1218,6 +1276,7 @@ export function createMeshClient({
         // nouvelle session garantit qu'une réponse tardive ne satisfera pas la lecture
         // suivante du même type.
         if (closeOnTimeout) await closeProxy();
+        else await dropDeadProxySession(session, err);
         throw err;
       }
     });
@@ -1318,21 +1377,36 @@ export function createMeshClient({
     await closeProxy();
   }
 
+  // `setRgbw`, `readVersion` et `healthcheck` ne servent pas à l'agent (diagnostic et API
+  // mesh complète de la RM75, gardés à l'identique du portage Python).
   return {
     discover: (payload) => enqueueOperation(() => discover(payload)),
     provision: (payload) => enqueueOperation(() => provision(payload)),
     forget: (payload) => enqueueOperation(() => forget(payload)),
     configureNode: (node) => enqueueOperation(() => configureNode(node)),
     listNodes,
-    setHsi: (...args) => enqueueOperation(() => setHsi(...args)),
-    setCct: (...args) => enqueueOperation(() => setCct(...args)),
-    setRgbw: (...args) => enqueueOperation(() => setRgbw(...args)),
-    setFx: (...args) => enqueueOperation(() => setFx(...args)),
-    setPower: (...args) => enqueueOperation(() => setPower(...args)),
-    readStatus: (...args) => enqueueOperation(() => readStatus(...args)),
-    readCapacity: (...args) => enqueueOperation(() => readCapacity(...args)),
-    readVersion: (...args) => enqueueOperation(() => readVersion(...args)),
+    setHsi: (...args) => enqueueCommand(() => setHsi(...args)),
+    setCct: (...args) => enqueueCommand(() => setCct(...args)),
+    setRgbw: (...args) => enqueueCommand(() => setRgbw(...args)),
+    setFx: (...args) => enqueueCommand(() => setFx(...args)),
+    setPower: (...args) => enqueueCommand(() => setPower(...args)),
+    readStatus: (...args) => enqueueCommand(() => readStatus(...args)),
+    readCapacity: (...args) => enqueueCommand(() => readCapacity(...args)),
+    readVersion: (...args) => enqueueCommand(() => readVersion(...args)),
     healthcheck,
-    stop: () => enqueueOperation(stop)
+    // L'arrêt passe devant les commandes déjà en attente (abandonnées à leur tour) :
+    // sans ça, un arrêt systemd pouvait attendre toute la file jusqu'au SIGKILL.
+    stop: () => {
+      stopping = true;
+      return enqueueOperation(async () => {
+        try {
+          await stop();
+        } finally {
+          // Seules les commandes mises en file AVANT l'arrêt sont abandonnées : le client
+          // reste utilisable ensuite (session Proxy rouverte à la demande).
+          stopping = false;
+        }
+      });
+    }
   };
 }

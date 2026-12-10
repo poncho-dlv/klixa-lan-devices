@@ -116,10 +116,9 @@ export function k4(n) {
   return full[full.length - 1] & 0x3f;
 }
 
-// Electron est lié à BoringSSL et n'expose pas `aes-128-ccm` via node:crypto,
-// contrairement au runtime Node/OpenSSL utilisé par les tests et les scripts. CCM
-// est donc construit ici au-dessus du seul bloc AES-128-ECB, disponible dans les deux
-// runtimes. Le profil Bluetooth Mesh n'utilise pas d'AAD, impose un nonce de 13 octets
+// CCM est construit ici au-dessus du seul bloc AES-128-ECB, et non via `aes-128-ccm` de
+// node:crypto : certains runtimes liés à BoringSSL (Electron, où ce code est né) ne
+// l'exposent pas, et le portage Python vérifie la même implémentation octet pour octet. Le profil Bluetooth Mesh n'utilise pas d'AAD, impose un nonce de 13 octets
 // (L=2) et des MIC de 4 ou 8 octets selon la couche.
 const CCM_NONCE_LENGTH = 13;
 const CCM_LENGTH_FIELD_BYTES = 15 - CCM_NONCE_LENGTH;

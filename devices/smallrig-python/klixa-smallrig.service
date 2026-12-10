@@ -12,5 +12,21 @@ ExecStart=/home/pi/klixa-lan-devices/devices/smallrig-python/.venv/bin/python -m
 Restart=on-failure
 RestartSec=5
 
+# Durcissement : le script ne voit le système qu'en lecture et n'écrit que dans son dossier
+# (fichier d'état mesh, son verrou et ses temporaires : adapter si SMALLRIG_MESH_STATE_FILE pointe ailleurs).
+# bleak passe par D-Bus (AF_UNIX) vers bluetoothd : ajouter AF_BLUETOOTH seulement si un autre backend l'exige.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/pi/klixa-lan-devices/devices/smallrig-python
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
 [Install]
 WantedBy=multi-user.target

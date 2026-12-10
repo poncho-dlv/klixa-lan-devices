@@ -30,7 +30,7 @@ git clone https://github.com/poncho-dlv/klixa-lan-devices.git
 cd klixa-lan-devices/devices/smallrig-python
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-cp .env.example .env     # puis renseigner COMPANION_URL et DEVICE_TOKEN
+install -m 600 .env.example .env   # lisible par vous seul (token) ; puis renseigner COMPANION_URL et DEVICE_TOKEN
 ```
 
 Dans l'app **Klixa Companion** (sur le PC) : activer « Autoriser les appareils LAN à se connecter », ouvrir la page
@@ -58,8 +58,10 @@ python -m klixa_smallrig forget <uuid> [--force]   # oublier une lampe (--force 
 python -m klixa_smallrig status <uuid>             # état et batterie
 ```
 
-**Un seul processus à la fois** utilise l'état mesh : arrêtez `run` avant `pair`, `forget` ou `reconfigure`.
-Ne lancez pas non plus en même temps la version Node.js (même `DEVICE_ID`, même fichier d'état possible).
+**Un seul processus à la fois** utilise l'état mesh : arrêtez `run` avant `pair`, `forget`, `reconfigure`, `set` ou
+`status`. Un verrou (`<fichier d'état>.lock`) l'impose : la commande refuse de démarrer en nommant le processus qui
+tient l'état. `list` et `scan` restent possibles pendant `run`. Le verrou est partagé avec la version Node.js (même
+fichier d'état par défaut). Celui d'un processus arrêté brutalement est repris automatiquement sur la même machine.
 
 Pour démarrer avec la machine : [`klixa-smallrig.service`](klixa-smallrig.service) (adapter l'utilisateur et les
 chemins), puis

@@ -18,6 +18,7 @@ import { createProxyPduReassembler, encodeProxyPdus, PROXY_PDU_TYPE } from '../s
 import { simulateDeviceSide } from '../src/ble/provisioning.js';
 import { decodeAccessOpcode, CONFIG_OPCODE, encodeConfigOpcode } from '../src/ble/config-messages.js';
 import { VENDOR_SUBOPCODE_DATA } from '../src/ble/lq-protocol.js';
+import { gattDisconnectedError } from '../src/ble/gatt-errors.js';
 
 // Simulateur minimal de firmware RM75 : implémente le rôle "device" du provisioning
 // (déjà couvert par simulateDeviceSide) PUIS le rôle "nœud mesh" côté Proxy — répond
@@ -317,6 +318,8 @@ test('mesh-client : découverte, provisioning, configuration et commande HSI de 
   let persistenceError = null;
   let advertisementScanCount = 0;
   let failNextProxyOpen = false;
+  let proxyOpenCount = 0;
+  let droppedLinkId = 0;
 
   // getState()/persistState() doivent partager le MÊME objet mutable entre appels au
   // sein d'une opération (ex. ensureNetworkKeys puis addNode dans provision()).
@@ -346,7 +349,20 @@ test('mesh-client : découverte, provisioning, configuration et commande HSI de 
         failNextProxyOpen = false;
         throw new Error('connexion Proxy simulée en échec');
       }
-      return device.openProxyLink(onData);
+      proxyOpenCount += 1;
+      const link = device.openProxyLink(onData);
+      // Reproduit le broker d'avant le correctif : après la perte de la lampe Proxy,
+      // le lien reste « connected » mais refuse chaque écriture.
+      const linkId = proxyOpenCount;
+      return {
+        maxAttributeValueLength: link.maxAttributeValueLength,
+        write: async (fragment) => {
+          if (droppedLinkId === linkId) throw gattDisconnectedError('Connexion GATT worker fermée');
+          return link.write(fragment);
+        },
+        close: () => link.close(),
+        get connected() { return link.connected; }
+      };
     },
     waitForProxyAdvertisement: async () => {
       assert.equal(lamp._state.provisioningClosing, false, 'la déconnexion PB-GATT doit être attendue avant le rescan Proxy');
@@ -418,6 +434,17 @@ test('mesh-client : découverte, provisioning, configuration et commande HSI de 
   const fallbackResults = await client.setHsi([provisioned.uuid], { hue: 6, sat: 6, intensity: 6 });
   assert.equal(fallbackResults[0].ok, true);
   assert.equal(advertisementScanCount, scansBeforeReconnect + 1, 'repli sur un scan complet après échec du candidat mémorisé');
+
+  // Lampe Proxy perdue en cours de session : la commande en cours échoue, mais la
+  // suivante doit rouvrir une session au lieu de réutiliser indéfiniment la morte.
+  droppedLinkId = proxyOpenCount;
+  const opensBeforeDrop = proxyOpenCount;
+  const droppedResults = await client.setHsi([provisioned.uuid], { hue: 7, sat: 7, intensity: 7 });
+  assert.equal(droppedResults[0].ok, false);
+  const recoveredResults = await client.setHsi([provisioned.uuid], { hue: 8, sat: 8, intensity: 8 });
+  assert.equal(recoveredResults[0].ok, true, 'la session Proxy morte doit être remplacée');
+  assert.equal(proxyOpenCount, opensBeforeDrop + 1);
+  assert.deepEqual([...lamp._state.lastLqFrame.subarray(3)], [0x00, 0x08, 0x08, 0x08]);
 
   liveState.seqAllocatedUpTo = liveState.seq;
   persistenceError = new Error('réservation non durable');
@@ -677,4 +704,52 @@ test('mesh-client : un reset en attente ne peut pas être écrasé par un autre 
   assert.deepEqual(forced, { removed: true, reset: false, forceLocal: true });
   assert.equal(state.pendingNodeReset.uuid, firstUuid, 'l\'intention de reset du premier nœud doit rester durable');
   assert.deepEqual(state.nodes.map((node) => node.uuid), [firstUuid]);
+});
+
+function blockedDiscoverClient({ clock, commandDeadlineMs } = {}) {
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const client = createMeshClient({
+    getState: () => createEmptyMeshState(),
+    persistState: async () => {},
+    scanForLampAdvertisements: async () => { await blocked; return []; },
+    commandDeadlineMs,
+    now: () => clock.now
+  });
+  return { client, release: () => release() };
+}
+
+test('mesh-client : une commande de lampe restée en file au-delà de l’échéance est abandonnée sans rien émettre', async () => {
+  const clock = { now: 0 };
+  const { client, release } = blockedDiscoverClient({ clock, commandDeadlineMs: 5000 });
+  const scan = client.discover({ timeoutMs: 10 });
+  const late = client.setPower(['ab'.repeat(16)], { on: true });
+  clock.now = 6000;
+  release();
+  await scan;
+  await assert.rejects(late, (error) => error.code === 'SMALLRIG_COMMAND_EXPIRED');
+});
+
+test('mesh-client : une commande prise avant son échéance est bien exécutée', async () => {
+  const clock = { now: 0 };
+  const { client, release } = blockedDiscoverClient({ clock, commandDeadlineMs: 5000 });
+  const scan = client.discover({ timeoutMs: 10 });
+  const onTime = client.setPower(['ab'.repeat(16)], { on: true });
+  clock.now = 4000;
+  release();
+  await scan;
+  // Exécutée : elle échoue plus loin, sur la lampe inconnue, et pas sur l'échéance.
+  await assert.rejects(onTime, (error) => error.code !== 'SMALLRIG_COMMAND_EXPIRED');
+});
+
+test('mesh-client : stop() passe devant les commandes en attente, abandonnées à leur tour', async () => {
+  const clock = { now: 0 };
+  const { client, release } = blockedDiscoverClient({ clock, commandDeadlineMs: 0 });
+  const scan = client.discover({ timeoutMs: 10 });
+  const queued = client.setHsi(['ab'.repeat(16)], { hue: 0, sat: 100, intensity: 50 });
+  const stopped = client.stop();
+  release();
+  await scan;
+  await assert.rejects(queued, (error) => error.code === 'SMALLRIG_STOPPING');
+  await stopped;
 });
