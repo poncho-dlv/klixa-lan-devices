@@ -18,6 +18,7 @@ import { createProxyPduReassembler, encodeProxyPdus, PROXY_PDU_TYPE } from '../s
 import { simulateDeviceSide } from '../src/ble/provisioning.js';
 import { decodeAccessOpcode, CONFIG_OPCODE, encodeConfigOpcode } from '../src/ble/config-messages.js';
 import { VENDOR_SUBOPCODE_DATA } from '../src/ble/lq-protocol.js';
+import { gattDisconnectedError } from '../src/ble/gatt-errors.js';
 
 // Simulateur minimal de firmware RM75 : implémente le rôle "device" du provisioning
 // (déjà couvert par simulateDeviceSide) PUIS le rôle "nœud mesh" côté Proxy — répond
@@ -317,6 +318,8 @@ test('mesh-client : découverte, provisioning, configuration et commande HSI de 
   let persistenceError = null;
   let advertisementScanCount = 0;
   let failNextProxyOpen = false;
+  let proxyOpenCount = 0;
+  let droppedLinkId = 0;
 
   // getState()/persistState() doivent partager le MÊME objet mutable entre appels au
   // sein d'une opération (ex. ensureNetworkKeys puis addNode dans provision()).
@@ -346,7 +349,20 @@ test('mesh-client : découverte, provisioning, configuration et commande HSI de 
         failNextProxyOpen = false;
         throw new Error('connexion Proxy simulée en échec');
       }
-      return device.openProxyLink(onData);
+      proxyOpenCount += 1;
+      const link = device.openProxyLink(onData);
+      // Reproduit le broker d'avant le correctif : après la perte de la lampe Proxy,
+      // le lien reste « connected » mais refuse chaque écriture.
+      const linkId = proxyOpenCount;
+      return {
+        maxAttributeValueLength: link.maxAttributeValueLength,
+        write: async (fragment) => {
+          if (droppedLinkId === linkId) throw gattDisconnectedError('Connexion GATT worker fermée');
+          return link.write(fragment);
+        },
+        close: () => link.close(),
+        get connected() { return link.connected; }
+      };
     },
     waitForProxyAdvertisement: async () => {
       assert.equal(lamp._state.provisioningClosing, false, 'la déconnexion PB-GATT doit être attendue avant le rescan Proxy');
@@ -418,6 +434,17 @@ test('mesh-client : découverte, provisioning, configuration et commande HSI de 
   const fallbackResults = await client.setHsi([provisioned.uuid], { hue: 6, sat: 6, intensity: 6 });
   assert.equal(fallbackResults[0].ok, true);
   assert.equal(advertisementScanCount, scansBeforeReconnect + 1, 'repli sur un scan complet après échec du candidat mémorisé');
+
+  // Lampe Proxy perdue en cours de session : la commande en cours échoue, mais la
+  // suivante doit rouvrir une session au lieu de réutiliser indéfiniment la morte.
+  droppedLinkId = proxyOpenCount;
+  const opensBeforeDrop = proxyOpenCount;
+  const droppedResults = await client.setHsi([provisioned.uuid], { hue: 7, sat: 7, intensity: 7 });
+  assert.equal(droppedResults[0].ok, false);
+  const recoveredResults = await client.setHsi([provisioned.uuid], { hue: 8, sat: 8, intensity: 8 });
+  assert.equal(recoveredResults[0].ok, true, 'la session Proxy morte doit être remplacée');
+  assert.equal(proxyOpenCount, opensBeforeDrop + 1);
+  assert.deepEqual([...lamp._state.lastLqFrame.subarray(3)], [0x00, 0x08, 0x08, 0x08]);
 
   liveState.seqAllocatedUpTo = liveState.seq;
   persistenceError = new Error('réservation non durable');

@@ -6,6 +6,7 @@
 // notifications/écritures -> fermeture) ; le parent n'échange que des messages IPC
 // sérialisables et peut tuer ce processus si WinRT ne répond plus.
 
+import { gattDisconnectedError } from './gatt-errors.js';
 import {
   openProvisioningConnection,
   openProxyConnection,
@@ -133,7 +134,8 @@ async function openSession({ mode, selector, scanTimeoutMs }) {
     for (const candidate of candidates) {
       try {
         connection = await openProxyConnection(candidate.device, {
-          onData: (bytes) => send({ type: 'notification', data: Buffer.from(bytes).toString('base64') })
+          onData: (bytes) => send({ type: 'notification', data: Buffer.from(bytes).toString('base64') }),
+          onDisconnected: () => send({ type: 'disconnected' })
         });
         return {
           maxAttributeValueLength: connection.maxAttributeValueLength,
@@ -157,7 +159,7 @@ async function handleRequest(message) {
     if (operation === 'open') {
       result = await openSession(payload);
     } else if (operation === 'write') {
-      if (!connection?.connected) throw new Error('Connexion GATT worker fermée');
+      if (!connection?.connected) throw gattDisconnectedError('Connexion GATT worker fermée');
       await connection.write(Buffer.from(payload.data || '', 'base64'));
       result = {};
     } else if (operation === 'close') {

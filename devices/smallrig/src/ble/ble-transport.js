@@ -13,6 +13,7 @@ import { fork } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createLogger } from '../logger.js';
+import { GATT_DISCONNECTED_CODE, gattDisconnectedError } from './gatt-errors.js';
 
 const log = createLogger('smallrig-ble');
 const SCAN_WORKER_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ble-scan-worker.js');
@@ -297,7 +298,7 @@ async function scanOnceIsolated({ timeoutMs = 6000 } = {}) {
 // Ouvre une connexion GATT vers un device déjà repéré par scanForLampAdvertisements
 // (ou par un scan ciblé équivalent), sur le service Provisioning (0x1827) ou Proxy
 // (0x1828), avec notifications actives sur la caractéristique Data Out.
-export async function openGattConnection(device, { serviceUuid, dataInUuid, dataOutUuid, onData, maxAttributeValueLength = DEFAULT_MAX_ATTRIBUTE_VALUE_LENGTH }) {
+export async function openGattConnection(device, { serviceUuid, dataInUuid, dataOutUuid, onData, onDisconnected, maxAttributeValueLength = DEFAULT_MAX_ATTRIBUTE_VALUE_LENGTH }) {
   // Un seul essai par handle : le mesh-client pilote les retries et refait un scan
   // avant chacun. Empiler ici des retries sur un handle SimpleBLE possiblement périmé
   // créait jusqu'à neuf connexions et plusieurs déconnexions concurrentes.
@@ -308,6 +309,7 @@ export async function openGattConnection(device, { serviceUuid, dataInUuid, data
   let listener;
   let listenerAttached = false;
   let notificationsStarted = false;
+  let disconnectListener = null;
 
   try {
     const server = await device.gatt.connect();
@@ -338,6 +340,21 @@ export async function openGattConnection(device, { serviceUuid, dataInUuid, data
     phase = 'activation des notifications';
     notificationsStarted = true;
     await dataOut.startNotifications();
+
+    // Coupure GATT (lampe éteinte, hors de portée) : webbluetooth la signale par
+    // `gattserverdisconnected` sur le device. Sans relais, le worker de session refuse
+    // ses écritures mais le parent garde une session « connectée » qu'il réutilise à
+    // chaque commande, sans jamais en rouvrir une (revue 2026-12, constat critique).
+    if (typeof onDisconnected === 'function' && typeof device.addEventListener === 'function') {
+      disconnectListener = () => {
+        try {
+          onDisconnected();
+        } catch (error) {
+          log.warn('Signal de déconnexion GATT SmallRig ignoré', error?.message || String(error));
+        }
+      };
+      device.addEventListener('gattserverdisconnected', disconnectListener);
+    }
   } catch (err) {
     // Une erreur de connexion peut quand même laisser WinRT connecté. Effectuer un
     // unique nettoyage ici, y compris si la couche Web Bluetooth se croit fermée.
@@ -381,6 +398,7 @@ export async function openGattConnection(device, { serviceUuid, dataInUuid, data
     maxAttributeValueLength,
     async write(buffer) {
       if (closed) throw new Error('Connexion GATT fermée');
+      if (!device.gatt.connected) throw gattDisconnectedError();
       // webbluetooth construit un DataView sur `buffer.buffer` SANS tenir compte de
       // byteOffset/byteLength (cf. characteristic.js#writeValue : `new
       // DataView(arrayBuffer)` sans les 2e/3e arguments). Un Buffer Node partage
@@ -396,6 +414,12 @@ export async function openGattConnection(device, { serviceUuid, dataInUuid, data
     async close() {
       if (closed) return;
       closed = true;
+      if (disconnectListener) {
+        try {
+          device.removeEventListener?.('gattserverdisconnected', disconnectListener);
+        } catch { /* device déjà libéré */ }
+        disconnectListener = null;
+      }
       if (notificationsStarted) {
         try {
           await dataOut.stopNotifications();
@@ -484,6 +508,12 @@ export async function openBrokeredGattConnection(mode, selector, {
       }
       return;
     }
+    if (message.type === 'disconnected') {
+      // La lampe Proxy a décroché : la session n'est plus utilisable, le mesh-client
+      // doit en rouvrir une à la prochaine commande (cf. getter `connected`).
+      connected = false;
+      return;
+    }
     if (message.type !== 'response') return;
     const request = pending.get(message.requestId);
     if (!request) return;
@@ -555,9 +585,17 @@ export async function openBrokeredGattConnection(mode, selector, {
     maxAttributeValueLength: Number(opened?.maxAttributeValueLength) || DEFAULT_MAX_ATTRIBUTE_VALUE_LENGTH,
     selectedDevice: opened?.selectedDevice || null,
     async write(buffer) {
-      if (closed || !connected) throw new Error('Connexion GATT fermée');
+      if (closed || !connected) throw gattDisconnectedError('Connexion GATT fermée');
       const exact = Buffer.from(buffer);
-      await request('write', { data: exact.toString('base64') }, writeTimeoutMs);
+      try {
+        await request('write', { data: exact.toString('base64') }, writeTimeoutMs);
+      } catch (error) {
+        // Filet si le signal `disconnected` du worker n'est pas arrivé (ou n'existe pas
+        // dans une ancienne version du worker) : l'écriture refusée pour cause de
+        // déconnexion suffit à marquer la session morte.
+        if (error?.code === GATT_DISCONNECTED_CODE) connected = false;
+        throw error;
+      }
     },
     async close() {
       if (closed) return;
@@ -591,7 +629,7 @@ export async function openProvisioningConnection(device, { onData } = {}) {
   });
 }
 
-export async function openProxyConnection(device, { onData } = {}) {
+export async function openProxyConnection(device, { onData, onDisconnected } = {}) {
   if (!device?.gatt) {
     return openBrokeredGattConnection('proxy', device, { onData });
   }
@@ -599,7 +637,8 @@ export async function openProxyConnection(device, { onData } = {}) {
     serviceUuid: GATT.PROXY_SERVICE,
     dataInUuid: GATT.PROXY_DATA_IN,
     dataOutUuid: GATT.PROXY_DATA_OUT,
-    onData
+    onData,
+    onDisconnected
   });
 }
 

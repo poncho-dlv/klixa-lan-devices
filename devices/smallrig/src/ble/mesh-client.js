@@ -8,6 +8,7 @@
 // correctif GATT reste nécessaire sur une lampe physique.
 
 import { createLogger } from '../logger.js';
+import { GATT_DISCONNECTED_CODE } from './gatt-errors.js';
 import {
   CONFIG_OPCODE,
   decodeAccessOpcode,
@@ -1163,15 +1164,30 @@ export function createMeshClient({
     const aid = deriveAppKeyAid(appKey);
     const accessPayload = buildVendorAccessPayload(lqFrame);
     const dst = node.vendorElementAddress ?? node.unicastAddress;
-    await session.send({
-      seqAllocator: seqAllocator(),
-      src: forcedProvisionerAddress ?? state.provisionerAddress,
-      dst,
-      key: appKey,
-      keyType: 'app',
-      aid,
-      accessPayload
-    });
+    try {
+      await session.send({
+        seqAllocator: seqAllocator(),
+        src: forcedProvisionerAddress ?? state.provisionerAddress,
+        dst,
+        key: appKey,
+        keyType: 'app',
+        aid,
+        accessPayload
+      });
+    } catch (err) {
+      await dropDeadProxySession(session, err);
+      throw err;
+    }
+  }
+
+  // Une écriture refusée parce que la lampe Proxy a décroché ne doit pas laisser la
+  // session en place : sinon chaque commande suivante la réutilise et échoue, pour
+  // TOUTES les lampes, jusqu'au redémarrage (revue 2026-12, constat critique). On ne
+  // ferme que la session morte (pas une session saine partagée par une commande
+  // concurrente, ni une session déjà remplacée).
+  async function dropDeadProxySession(session, err) {
+    if (proxySession !== session) return;
+    if (err?.code === GATT_DISCONNECTED_CODE || !session.connected) await closeProxy();
   }
 
   // `closeOnTimeout` casse volontairement toute la session Proxy après un échec de
@@ -1218,6 +1234,7 @@ export function createMeshClient({
         // nouvelle session garantit qu'une réponse tardive ne satisfera pas la lecture
         // suivante du même type.
         if (closeOnTimeout) await closeProxy();
+        else await dropDeadProxySession(session, err);
         throw err;
       }
     });

@@ -566,3 +566,68 @@ test('le timeout dur du broker tue seulement le worker bloqué', async () => {
   );
   assert.equal(child.killed, true);
 });
+
+test('le broker marque la session morte quand le worker signale la perte de la lampe Proxy', async () => {
+  class FakeChild extends EventEmitter {
+    constructor() {
+      super();
+      this.sent = [];
+      this.writeFails = false;
+    }
+
+    send(message) {
+      this.sent.push(message);
+      setImmediate(() => {
+        if (message.operation === 'write' && this.writeFails) {
+          this.emit('message', {
+            type: 'response', requestId: message.requestId, ok: false,
+            error: { message: 'Connexion GATT worker fermée', code: 'SMALLRIG_GATT_DISCONNECTED' }
+          });
+          return;
+        }
+        this.emit('message', { type: 'response', requestId: message.requestId, ok: true, result: {} });
+      });
+    }
+
+    kill() { return true; }
+  }
+
+  // Signal explicite du worker.
+  const signalled = new FakeChild();
+  const first = await openBrokeredGattConnection('proxy', { bleDeviceId: 'proxy' }, { forkProcess: () => signalled });
+  assert.equal(first.connected, true);
+  signalled.emit('message', { type: 'disconnected' });
+  assert.equal(first.connected, false);
+  await assert.rejects(first.write(Buffer.from([1])), (error) => error.code === 'SMALLRIG_GATT_DISCONNECTED');
+  assert.equal(signalled.sent.filter((message) => message.operation === 'write').length, 0);
+
+  // Filet : écriture refusée pour cause de déconnexion, sans signal préalable.
+  const silent = new FakeChild();
+  const second = await openBrokeredGattConnection('proxy', { bleDeviceId: 'proxy' }, { forkProcess: () => silent });
+  silent.writeFails = true;
+  await assert.rejects(second.write(Buffer.from([1])), (error) => error.code === 'SMALLRIG_GATT_DISCONNECTED');
+  assert.equal(second.connected, false);
+});
+
+test('openGattConnection relaie gattserverdisconnected puis retire l’écouteur à la fermeture', async () => {
+  const fixture = createGattFixture();
+  const deviceListeners = new Map();
+  fixture.device.addEventListener = (type, listener) => deviceListeners.set(type, listener);
+  fixture.device.removeEventListener = (type, listener) => {
+    if (deviceListeners.get(type) === listener) deviceListeners.delete(type);
+  };
+  let disconnections = 0;
+  const connection = await openGattConnection(fixture.device, {
+    ...provisioningOptions,
+    onDisconnected: () => { disconnections += 1; }
+  });
+  assert.equal(typeof deviceListeners.get('gattserverdisconnected'), 'function');
+  deviceListeners.get('gattserverdisconnected')();
+  assert.equal(disconnections, 1);
+
+  await fixture.device.gatt.disconnect();
+  await assert.rejects(connection.write(Buffer.from([1])), (error) => error.code === 'SMALLRIG_GATT_DISCONNECTED');
+
+  await connection.close();
+  assert.equal(deviceListeners.has('gattserverdisconnected'), false);
+});
