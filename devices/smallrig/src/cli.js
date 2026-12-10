@@ -9,11 +9,13 @@
 //   node src/cli.js forget <uuid> [--force] oublie une lampe (--force : sans la réinitialiser)
 //   node src/cli.js status <uuid>           état et batterie d'une lampe
 //
-// Un seul processus doit utiliser l'état mesh à la fois : arrêtez `run` avant d'appairer ou d'oublier.
+// Un seul processus à la fois peut utiliser l'état mesh : verrou `<état>.lock` (cf. state-lock.js),
+// pris par toutes les commandes sauf `list` et `scan`, qui ne le modifient pas.
 import path from 'node:path';
 import { loadConfig } from './config.js';
 import { createLogger } from './logger.js';
 import { configureHeadlessSmallrigState } from './state-file.js';
+import { acquireStateLock } from './state-lock.js';
 import { createLampController } from './lamps.js';
 import { createDeviceAgent } from './device-agent.js';
 import { buildLightElements, createCommandHandler } from './elements.js';
@@ -33,7 +35,15 @@ function parseArgs(argv) {
   return { positional, flags };
 }
 
-function createLamps(config) {
+// Commandes qui ne font que lire l'état : elles peuvent tourner à côté de `run`.
+const READ_ONLY_COMMANDS = new Set(['list', 'scan']);
+
+function createLamps(config, command) {
+  // Verrou AVANT la lecture de l'état : sinon on lirait une copie qu'un autre processus
+  // est en train de faire évoluer. Relâché à la sortie du processus.
+  if (!READ_ONLY_COMMANDS.has(command)) {
+    acquireStateLock(path.resolve(process.cwd(), config.meshStateFile), { command });
+  }
   const meshConfig = { enabled: true, meshStateFile: config.meshStateFile, meshStateJson: '' };
   configureHeadlessSmallrigState(meshConfig, { cwd: process.cwd() });
   return createLampController({
@@ -49,7 +59,7 @@ const printTable = (rows) => rows.forEach((row) => console.log(row));
 async function run(config) {
   if (!config.deviceToken) throw new Error('DEVICE_TOKEN manquant (à générer dans Klixa Companion → Appareils LAN)');
 
-  const lamps = createLamps(config);
+  const lamps = createLamps(config, 'run');
   const agent = createDeviceAgent({
     url: config.companionUrl,
     token: config.deviceToken,
@@ -78,7 +88,7 @@ async function main() {
 
   if (command === 'run') return run(config);
 
-  const lamps = createLamps(config);
+  const lamps = createLamps(config, command);
   try {
     switch (command) {
       case 'list':

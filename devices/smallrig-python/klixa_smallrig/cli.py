@@ -12,7 +12,8 @@
 
 Option globale : -v / --verbose (journal détaillé des trames mesh).
 
-Un seul processus doit utiliser l'état mesh à la fois : arrêtez `run` avant d'appairer ou d'oublier."""
+Un seul processus à la fois peut utiliser l'état mesh : verrou `<état>.lock` (cf. state_lock.py), pris par toutes
+les commandes sauf `list` et `scan`, qui ne le modifient pas."""
 import argparse
 import asyncio
 import json
@@ -24,12 +25,21 @@ from .agent import build_agent
 from .config import load_config, load_dotenv
 from .lamps import LampController, keep_connected
 from .state_file import load_persisted_state, make_state_writer
+from .state_lock import acquire_state_lock
 
 log = logging.getLogger("smallrig.cli")
 
 
-def create_lamps(config):
+# Commandes qui ne font que lire l'état : elles peuvent tourner à côté de `run`.
+READ_ONLY_COMMANDS = {"list", "scan"}
+
+
+def create_lamps(config, command):
     state_file = Path(config.mesh_state_file).resolve()
+    # Verrou AVANT la lecture de l'état : sinon on lirait une copie qu'un autre processus est en train de faire
+    # évoluer. Relâché à la sortie du processus (atexit).
+    if command not in READ_ONLY_COMMANDS:
+        acquire_state_lock(state_file, command=command)
     return LampController(mesh_state_json=load_persisted_state(state_file), on_state_change=make_state_writer(state_file),
                           max_lamps=config.max_lamps, seq_block_size=config.seq_block_size)
 
@@ -64,7 +74,7 @@ def build_parser():
 async def run(config):
     if not config.device_token:
         raise RuntimeError("DEVICE_TOKEN manquant (à générer dans Klixa Companion → Appareils LAN)")
-    lamps = create_lamps(config)
+    lamps = create_lamps(config, "run")
     agent = build_agent(config, lamps)
     log.info("%d lampe(s) appairée(s), état mesh : %s", len(lamps.list()), Path(config.mesh_state_file).resolve())
     keeper = asyncio.ensure_future(keep_connected(lamps)) if config.keep_connected else None
@@ -81,7 +91,7 @@ async def run_command(args, config):
     if args.command in (None, "run"):
         return await run(config)
 
-    lamps = create_lamps(config)
+    lamps = create_lamps(config, args.command)
     try:
         if args.command == "list":
             for lamp in lamps.list():
