@@ -91,3 +91,29 @@ test('atomicWrite abandonne après ses essais, ou tout de suite sur une erreur n
   assert.equal(calls, 1);
   assert.equal(fs.readdirSync(directory).length, 0);
 });
+
+test('createStateWriter : deux écritures lancées ensemble finissent sur disque dans l’ordre des appels', async () => {
+  const { createStateWriter } = await import('../src/state-file.js');
+  const finished = [];
+  // La première écriture est la plus LENTE (fsync lent sur carte SD) : sans sérialisation,
+  // elle se terminerait en dernier et laisserait l'état le plus ancien.
+  const writeFile = async (_file, content) => {
+    await new Promise((resolve) => setTimeout(resolve, content.includes('H1') ? 60 : 5));
+    finished.push(content.trim());
+  };
+  const write = createStateWriter('etat.json', writeFile);
+  await Promise.all([write('H1'), write('H2')]);
+  assert.deepEqual(finished, ['H1', 'H2']);
+});
+
+test('createStateWriter : un échec d’écriture n’empêche pas la suivante', async () => {
+  const { createStateWriter } = await import('../src/state-file.js');
+  let calls = 0;
+  const write = createStateWriter('etat.json', async () => {
+    calls += 1;
+    if (calls === 1) throw new Error('disque plein');
+  });
+  await assert.rejects(write('H1'), /disque plein/);
+  await write('H2');
+  assert.equal(calls, 2);
+});

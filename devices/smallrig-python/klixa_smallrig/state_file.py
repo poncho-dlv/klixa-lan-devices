@@ -3,6 +3,7 @@
 Sans persistance fiable, une mutation mesh échoue AVANT l'émission : on évite ainsi la perte d'une DevKey ou la
 réutilisation de numéros de séquence au prochain redémarrage."""
 import asyncio
+import concurrent.futures
 import errno
 import os
 import time
@@ -81,7 +82,15 @@ def load_persisted_state(file):
     return persisted
 
 
-def make_state_writer(file):
+def make_state_writer(file, *, write_file=atomic_write):
+    """Écrivain d'état SÉRIALISÉ : les écritures partent dans un thread unique, donc sur disque dans l'ordre des appels.
+
+    Avec le pool par défaut, deux instantanés (borne SEQ H1 puis H2, par ex. un chemin d'erreur puis le Segment Ack
+    en tâche de fond) pouvaient s'écrire dans deux threads : si H1 faisait son `os.replace` en dernier (fsync lent sur
+    carte SD), le fichier gardait la borne la plus ANCIENNE et des SEQ déjà émis étaient réutilisés au redémarrage.
+    `run_in_executor` soumet la tâche au moment de l'appel : l'ordre tient même si l'appelant est annulé ensuite."""
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="smallrig-state")
+
     async def write(mesh_state_json):
-        await asyncio.get_running_loop().run_in_executor(None, atomic_write, file, mesh_state_json + "\n")
+        await asyncio.get_running_loop().run_in_executor(executor, write_file, file, mesh_state_json + "\n")
     return write

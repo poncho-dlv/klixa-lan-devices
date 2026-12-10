@@ -88,9 +88,25 @@ export function configureHeadlessSmallrigState(smallrigConfig, { cwd = process.c
     }
   }
 
-  smallrigConfig.onStateChange = async (meshStateJson) => {
-    await atomicWrite(file, `${meshStateJson}\n`);
-  };
+  smallrigConfig.onStateChange = createStateWriter(file);
   smallrigConfig.meshStateFile = file;
   return smallrigConfig;
+}
+
+/**
+ * Écrivain d'état SÉRIALISÉ : chaque écriture attend la fin de la précédente, donc le fichier
+ * finit toujours sur le DERNIER état demandé. Sans ça, deux instantanés (borne SEQ H1 puis H2)
+ * écrits en parallèle pouvaient se renommer dans le désordre et laisser la borne la plus
+ * ancienne sur disque : des SEQ déjà émis seraient réutilisés au redémarrage.
+ * @param {string} file
+ * @param {(file: string, content: string) => Promise<void>} [writeFile]
+ * @returns {(meshStateJson: string) => Promise<void>}
+ */
+export function createStateWriter(file, writeFile = atomicWrite) {
+  let queue = Promise.resolve();
+  return (meshStateJson) => {
+    const run = queue.then(() => writeFile(file, `${meshStateJson}\n`));
+    queue = run.catch(() => {});
+    return run;
+  };
 }

@@ -23,7 +23,7 @@ from klixa_smallrig import store  # noqa: E402
 from klixa_smallrig.agent import build_agent  # noqa: E402
 from klixa_smallrig.ble import LampAdvertisement, parse_lamp_advertisement, uuid_string  # noqa: E402
 from klixa_smallrig.config import load_config, load_dotenv  # noqa: E402
-from klixa_smallrig.state_file import atomic_write, load_persisted_state  # noqa: E402
+from klixa_smallrig.state_file import atomic_write, load_persisted_state, make_state_writer  # noqa: E402
 
 
 class FakeCompanion:
@@ -351,3 +351,26 @@ class AdvertisementTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StateWriterOrderTests(unittest.TestCase):
+    """Deux instantanés écrits ensemble : le fichier doit finir sur le dernier (borne SEQ la plus récente)."""
+
+    def test_ecritures_sur_disque_dans_l_ordre_des_appels(self):
+        import threading
+        import time as _time
+        finished = []
+        lock = threading.Lock()
+
+        def slow_first(_file, content):
+            _time.sleep(0.08 if "H1" in content else 0.005)
+            with lock:
+                finished.append(content.strip())
+
+        write = make_state_writer("etat.json", write_file=slow_first)
+
+        async def scenario():
+            await asyncio.gather(write("H1"), write("H2"))
+
+        asyncio.run(scenario())
+        self.assertEqual(finished, ["H1", "H2"])
