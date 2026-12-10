@@ -27,9 +27,13 @@ export function createDeviceAgent({
   onCommand,
   reconnectMinMs = 1000,
   reconnectMaxMs = 30000,
+  // Commandes en cours au-delà desquelles une nouvelle est refusée tout de suite : le
+  // compagnon n'impose aucune limite de débit, et une lampe injoignable ralentit chacune.
+  maxPendingCommands = 16,
   WebSocketImpl = WebSocket
 }) {
   let socket = null;
+  let pendingCommands = 0;
   let stopping = false;
   let attempt = 0;
   let timer = null;
@@ -39,12 +43,32 @@ export function createDeviceAgent({
   }
 
   async function handleCommand(message) {
+    if (pendingCommands >= maxPendingCommands) {
+      log.warn(`Commande ${message.elementId}.${message.action} refusée : ${pendingCommands} déjà en cours`);
+      send({ type: 'ack', id: message.id, ok: false, error: `Appareil occupé (${pendingCommands} commandes en cours)` });
+      return;
+    }
+    pendingCommands += 1;
     try {
       const result = await onCommand(message.elementId, message.action, message.payload || {}, message.data || {});
       send({ type: 'ack', id: message.id, ok: true, result: result || {} });
     } catch (error) {
       log.warn(`Erreur sur ${message.elementId}.${message.action}`, error?.message || String(error));
       send({ type: 'ack', id: message.id, ok: false, error: error?.message || String(error) });
+    } finally {
+      pendingCommands -= 1;
+    }
+  }
+
+  // Relu à chaque connexion : une erreur ici (état illisible…) levait dans l'écouteur
+  // `open` de ws, hors de tout try, et arrêtait le processus. On annonce alors une liste
+  // vide : l'agent reste joignable et se réannoncera à la reconnexion suivante.
+  function safeElements() {
+    try {
+      return getElements();
+    } catch (error) {
+      log.error('Impossible de lister les éléments à annoncer', error?.message || String(error));
+      return [];
     }
   }
 
@@ -63,7 +87,7 @@ export function createDeviceAgent({
     socket = ws;
 
     ws.on('open', () => {
-      send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, deviceId, name: name || deviceId, elements: getElements() });
+      send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, deviceId, name: name || deviceId, elements: safeElements() });
     });
 
     ws.on('message', (data) => {

@@ -208,6 +208,44 @@ class ConfigAndStateFileTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 load_persisted_state(file)
 
+    def test_state_file_retries_a_briefly_refused_rename(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "state.json"
+            refusals = [2]
+
+            def replace(source, target):
+                if refusals[0]:
+                    refusals[0] -= 1
+                    raise PermissionError(13, "Accès refusé (OneDrive)")
+                os.replace(source, target)
+
+            atomic_write(file, '{"a": 1}\n', replace=replace, sleep=lambda _s: None)
+            self.assertEqual(load_persisted_state(file), '{"a": 1}')
+            self.assertEqual([p.name for p in file.parent.iterdir()], ["state.json"])
+
+    def test_state_file_gives_up_after_retries_or_at_once_on_a_lasting_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "state.json"
+            calls = [0]
+
+            def busy(_source, _target):
+                calls[0] += 1
+                raise PermissionError(13, "Accès refusé")
+
+            with self.assertRaises(PermissionError):
+                atomic_write(file, "{}", replace=busy, delays=(0, 0, 0), sleep=lambda _s: None)
+            self.assertEqual(calls[0], 4)
+            calls[0] = 0
+
+            def full(_source, _target):
+                calls[0] += 1
+                raise OSError(28, "No space left on device")
+
+            with self.assertRaises(OSError):
+                atomic_write(file, "{}", replace=full, sleep=lambda _s: None)
+            self.assertEqual(calls[0], 1)
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
     def test_node_written_state_is_readable(self):
         """Le format est celui de la version Node.js : un fichier produit par l'une est relu par l'autre."""
         node_state = json.dumps({"netKey": "00" * 16, "appKey": "11" * 16, "ivIndex": 0, "provisionerAddress": 1,

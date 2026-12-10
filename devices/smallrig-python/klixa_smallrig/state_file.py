@@ -3,7 +3,9 @@
 Sans persistance fiable, une mutation mesh échoue AVANT l'émission : on évite ainsi la perte d'une DevKey ou la
 réutilisation de numéros de séquence au prochain redémarrage."""
 import asyncio
+import errno
 import os
+import time
 import uuid
 from pathlib import Path
 
@@ -18,7 +20,31 @@ def _fsync_directory(directory):
         os.close(descriptor)
 
 
-def atomic_write(file, content):
+# Sous Windows, un antivirus, OneDrive ou un outil de sauvegarde peut tenir le fichier d'état ouvert un instant :
+# `os.replace` échoue alors (PermissionError, WinError 5/32). On retente quelques fois avant de déclarer l'échec,
+# environ 1,5 s au total. Exécuté dans un thread (make_state_writer) : l'attente ne gèle pas la boucle asyncio.
+RENAME_RETRY_DELAYS_S = (0.025, 0.05, 0.1, 0.2, 0.4, 0.8)
+_TRANSIENT_ERRNOS = {errno.EACCES, errno.EBUSY, errno.EPERM}
+_TRANSIENT_WINERRORS = {5, 32, 33}
+
+
+def _is_transient_rename_error(error):
+    return (isinstance(error, PermissionError) or getattr(error, "winerror", None) in _TRANSIENT_WINERRORS
+            or error.errno in _TRANSIENT_ERRNOS)
+
+
+def _replace_with_retry(source, target, replace=os.replace, delays=RENAME_RETRY_DELAYS_S, sleep=time.sleep):
+    for attempt in range(len(delays) + 1):
+        try:
+            replace(source, target)
+            return
+        except OSError as error:
+            if attempt >= len(delays) or not _is_transient_rename_error(error):
+                raise
+            sleep(delays[attempt])
+
+
+def atomic_write(file, content, *, replace=os.replace, delays=RENAME_RETRY_DELAYS_S, sleep=time.sleep):
     file = Path(file)
     directory = file.parent
     directory.mkdir(parents=True, exist_ok=True)
@@ -29,7 +55,7 @@ def atomic_write(file, content):
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, file)
+        _replace_with_retry(temporary, file, replace=replace, delays=delays, sleep=sleep)
         _fsync_directory(directory)
     except BaseException:
         try:

@@ -123,7 +123,6 @@ class LampController:
         self._max_lamps = max(1, min(200, int(max_lamps) or 50))
         self._on_state_change = on_state_change
         self._state = parse_mesh_state(mesh_state_json)
-        self._persistence_failure = None
         # Dernier état ÉCRIT par ce script, par lampe : sert de snapshot de restauration sans aller-retour BLE
         # (la lecture mesh ne subsiste qu'en repli, une fois par lampe et par session). Compromis assumé : un
         # état changé hors de ce script (app SmallGoGo, boutons) n'est pas vu.
@@ -141,8 +140,6 @@ class LampController:
             seq_block_size=max(10, int(seq_block_size) or 100))
 
     def _get_state(self):
-        if self._persistence_failure:
-            raise self._persistence_failure
         return self._state
 
     async def _persist_state(self, next_state):
@@ -152,11 +149,13 @@ class LampController:
             except Exception as error:
                 failure = LampCommandError(f"Échec de la persistance de l’état Mesh SmallRig : {error}")
                 failure.code = "SMALLRIG_STATE_PERSIST_FAILED"
-                self._persistence_failure = failure
+                # L'échec ne concerne que l'opération en cours : l'état en mémoire n'a pas été remplacé, et une
+                # réservation de SEQ non écrite est annulée par le client mesh (qui condamne aussi la session
+                # Proxy). La commande suivante retentera donc la persistance avant toute émission, au lieu de
+                # rester bloquée jusqu'au redémarrage du service.
                 log.error("%s", failure)
                 raise failure from error
         self._state = next_state
-        self._persistence_failure = None
 
     def _assert_known(self, uuid):
         if not any(node["uuid"] == uuid for node in self.client.list_nodes()):

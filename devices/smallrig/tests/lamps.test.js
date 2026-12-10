@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   assertLightCommandResults,
+  createLampController,
   baselineToPayload,
   FX_MODES,
   hueSatToHex,
   mergeBaseline
 } from '../src/lamps.js';
 import { hexToHueSat } from '../src/ble/color-convert.js';
+import { addNode, createEmptyMeshState, ensureNetworkKeys, serializeMeshState } from '../src/ble/mesh-store.js';
 import { buildLightElements, createCommandHandler } from '../src/elements.js';
 import { loadConfig } from '../src/config.js';
 
@@ -81,4 +83,34 @@ test('loadConfig : défauts et surcharges par l’environnement', () => {
   assert.equal(custom.companionUrl, 'ws://192.168.1.30:8786/devices/ws');
   assert.equal(custom.deviceToken, 'kxd_x');
   assert.equal(custom.maxLamps, 5);
+});
+
+test('createLampController : un échec de persistance ne bloque que l’opération en cours, la suivante retente', async () => {
+  const state = createEmptyMeshState();
+  ensureNetworkKeys(state);
+  for (const [uuid, address] of [['a'.repeat(32), 2], ['b'.repeat(32), 4]]) {
+    addNode(state, { uuid, unicastAddress: address, elementCount: 2, deviceKey: Buffer.alloc(16, 1), configurationStatus: 'configured' });
+  }
+  state.nextUnicastAddress = 6;
+  const writes = [];
+  let failNext = true;
+  const lamps = createLampController({
+    meshStateJson: serializeMeshState(state),
+    onStateChange: async (json) => {
+      if (failNext) {
+        failNext = false;
+        throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+      }
+      writes.push(JSON.parse(json));
+    }
+  });
+
+  await assert.rejects(lamps.forget('b'.repeat(32), { forceLocal: true }), { code: 'SMALLRIG_STATE_PERSIST_FAILED' });
+  // État en mémoire inchangé (la lampe n'est pas oubliée), et toujours lisible.
+  assert.equal(lamps.list().length, 2);
+  await lamps.forget('b'.repeat(32), { forceLocal: true });
+  assert.ok(writes.length >= 1, 'la persistance doit être retentée');
+  assert.deepEqual(writes.at(-1).nodes.map((node) => node.uuid), ['a'.repeat(32)]);
+  assert.deepEqual(lamps.list().map((lamp) => lamp.uuid), ['a'.repeat(32)]);
+  await lamps.stop();
 });

@@ -394,7 +394,7 @@ class MeshClient:
     def __init__(self, *, get_state, persist_state, scan_for_lamp_advertisements, open_provisioning_connection,
                  open_proxy_connection, wait_for_proxy_advertisement, scan_for_display=None,
                  run_provisioning_fn=run_provisioning, seq_block_size=100, provisioner_address=None,
-                 configure_settle_s=4.0, configure_retry_delay_s=2.0):
+                 configure_settle_s=4.0, configure_retry_delay_s=2.0, command_deadline_s=5.0, clock=time.monotonic):
         self._get_state = get_state
         self._persist_state = persist_state
         self._scan = scan_for_lamp_advertisements
@@ -411,6 +411,13 @@ class MeshClient:
         self._proxy_conn = None
         self._proxy_lock = asyncio.Lock()
         self._operation_lock = asyncio.Lock()
+        # Délai au-delà duquel une commande de lampe encore en file n'est plus exécutée : le compagnon l'a
+        # abandonnée (DEVICE_TIMEOUT, 5 s par défaut), la jouer plus tard ne ferait que rejouer un flash périmé.
+        # 0 = pas d'échéance.
+        self._command_deadline_s = command_deadline_s
+        self._clock = clock
+        self._active_command_expires_at = None
+        self._stopping = False
         self._node_locks = {}
         # Dernier candidat Proxy avec lequel une session a réussi : permet une reconnexion DIRECTE après une
         # coupure sans re-payer le pré-scan. Jamais persisté.
@@ -922,6 +929,7 @@ class MeshClient:
     async def _send_lq_to_node(self, node, lq_frame):
         state = self._get_state()
         session = await self._ensure_proxy_session()
+        self._assert_command_fresh()
         app_key = app_key_bytes(state)
         await session.send(src=self._provisioner_address(state),
                            dst=node.get("vendorElementAddress") or node["unicastAddress"], key=app_key,
@@ -937,6 +945,7 @@ class MeshClient:
         async with self._node_lock(node_address):
             state = self._get_state()
             session = await self._ensure_proxy_session()
+            self._assert_command_fresh()
             app_key = app_key_bytes(state)
             aid = derive_app_key_aid(app_key)
             src = self._provisioner_address(state)
@@ -1029,6 +1038,30 @@ class MeshClient:
         async with self._operation_lock:
             return await function(*args, **kwargs)
 
+    async def _serialized_command(self, function, *args, **kwargs):
+        """Commande de lampe (set/lecture) : abandonnée sans rien émettre si son tour arrive après son échéance ou
+        pendant l'arrêt. Une reconnexion BLE lente (scan, tentatives GATT) ne fait donc plus s'empiler des commandes
+        rejouées en différé."""
+        enqueued_at = self._clock()
+        async with self._operation_lock:
+            if self._stopping:
+                raise MeshError("Arrêt en cours : commande abandonnée", code="SMALLRIG_STOPPING")
+            self._active_command_expires_at = (enqueued_at + self._command_deadline_s
+                                               if self._command_deadline_s > 0 else None)
+            try:
+                self._assert_command_fresh()
+                return await function(*args, **kwargs)
+            finally:
+                self._active_command_expires_at = None
+
+    def _assert_command_fresh(self):
+        """Vérifiée avant de prendre son tour ET juste avant d'émettre (après un éventuel rétablissement de session
+        Proxy, qui peut à lui seul dépasser l'échéance)."""
+        if self._active_command_expires_at is None or self._clock() <= self._active_command_expires_at:
+            return
+        raise MeshError(f"Commande abandonnée : échéance de {self._command_deadline_s:g} s dépassée (Bluetooth occupé "
+                        "par une reconnexion), rien n'a été émis", code="SMALLRIG_COMMAND_EXPIRED")
+
     async def discover(self, timeout_ms=6000):
         return await self._serialized(self._discover, timeout_ms)
 
@@ -1042,28 +1075,28 @@ class MeshClient:
         return await self._serialized(self._configure_node, node)
 
     async def set_hsi(self, uuids, hue, sat, intensity):
-        return await self._serialized(self._set_hsi, uuids, hue, sat, intensity)
+        return await self._serialized_command(self._set_hsi, uuids, hue, sat, intensity)
 
     async def set_cct(self, uuids, kelvin, intensity, gm=0):
-        return await self._serialized(self._set_cct, uuids, kelvin, intensity, gm)
+        return await self._serialized_command(self._set_cct, uuids, kelvin, intensity, gm)
 
     async def set_rgbw(self, uuids, r, g, b, w=0):
-        return await self._serialized(self._set_rgbw, uuids, r, g, b, w)
+        return await self._serialized_command(self._set_rgbw, uuids, r, g, b, w)
 
     async def set_fx(self, uuids, mode, param1=0, param2=0):
-        return await self._serialized(self._set_fx, uuids, mode, param1, param2)
+        return await self._serialized_command(self._set_fx, uuids, mode, param1, param2)
 
     async def set_power(self, uuids, on, level=None):
-        return await self._serialized(self._set_power, uuids, on, level)
+        return await self._serialized_command(self._set_power, uuids, on, level)
 
     async def read_status(self, uuid, **options):
-        return await self._serialized(self._read_status, uuid, **options)
+        return await self._serialized_command(self._read_status, uuid, **options)
 
     async def read_capacity(self, uuid, **options):
-        return await self._serialized(self._read_capacity, uuid, **options)
+        return await self._serialized_command(self._read_capacity, uuid, **options)
 
     async def read_version(self, uuid, **options):
-        return await self._serialized(self._read_version, uuid, **options)
+        return await self._serialized_command(self._read_version, uuid, **options)
 
     def list_nodes(self):
         state = self._get_state()
@@ -1085,4 +1118,10 @@ class MeshClient:
         await self._serialized(self._ensure_proxy_session)
 
     async def stop(self):
-        await self._serialized(self._close_proxy)
+        # L'arrêt passe devant les commandes déjà en attente (abandonnées à leur tour) ; le client reste
+        # utilisable ensuite.
+        self._stopping = True
+        try:
+            await self._serialized(self._close_proxy)
+        finally:
+            self._stopping = False

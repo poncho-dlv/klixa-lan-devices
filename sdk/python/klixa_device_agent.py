@@ -78,6 +78,7 @@ class DeviceAgent:
         name=None,
         reconnect_min_s=1.0,
         reconnect_max_s=30.0,
+        max_pending_commands=16,
     ):
         self.companion_url = companion_url
         self.token = token
@@ -85,6 +86,9 @@ class DeviceAgent:
         self.name = name or device_id
         self.reconnect_min_s = reconnect_min_s
         self.reconnect_max_s = reconnect_max_s
+        # Commandes en cours au-delà desquelles une nouvelle est refusée tout de suite : le compagnon n'impose
+        # aucune limite de débit, et un appareil injoignable (lampe éteinte...) ralentit chacune.
+        self.max_pending_commands = max_pending_commands
 
         self._elements = {}  # element_id -> {id, type, name, actions:[...], params:{...}}
         self._handlers = {}  # (element_id, action) -> callable(payload, data)
@@ -249,6 +253,14 @@ class DeviceAgent:
                 except json.JSONDecodeError:
                     continue
                 if message.get("type") != "command":
+                    continue
+                if len(pending_tasks) >= self.max_pending_commands:
+                    _log(self.device_id, f"Commande {message.get('elementId')}.{message.get('action')} refusée : "
+                                         f"{len(pending_tasks)} déjà en cours")
+                    await self._send({
+                        "type": "ack", "id": message.get("id"), "ok": False,
+                        "error": f"Appareil occupé ({len(pending_tasks)} commandes en cours)",
+                    })
                     continue
                 task = asyncio.create_task(self._dispatch_command(message))
                 pending_tasks.add(task)

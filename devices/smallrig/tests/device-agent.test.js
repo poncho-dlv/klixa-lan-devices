@@ -81,3 +81,54 @@ test('l’agent se reconnecte après une coupure', async () => {
     await companion.stop();
   }
 });
+
+test('l’agent survit à un getElements qui lève : il annonce une liste vide', async () => {
+  const companion = await startCompanion();
+  const agent = createDeviceAgent({
+    url: companion.url,
+    token: 'kxd_test',
+    deviceId: 'smallrig',
+    getElements: () => { throw new Error('état illisible'); },
+    onCommand: async () => ({})
+  });
+  try {
+    agent.start();
+    await waitFor(() => companion.connections.length === 1 && companion.connections[0].messages.length === 1);
+    assert.deepEqual(companion.connections[0].messages[0].elements, []);
+  } finally {
+    agent.stop();
+    await companion.stop();
+  }
+});
+
+test('l’agent refuse tout de suite une commande au-delà de son plafond de commandes en cours', async () => {
+  const companion = await startCompanion();
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const agent = createDeviceAgent({
+    url: companion.url,
+    token: 'kxd_test',
+    deviceId: 'smallrig',
+    getElements: () => [],
+    onCommand: async () => { await blocked; return {}; },
+    maxPendingCommands: 2
+  });
+  try {
+    agent.start();
+    await waitFor(() => companion.connections.length === 1 && companion.connections[0].messages.length === 1);
+    const [connection] = companion.connections;
+    for (const id of ['c1', 'c2', 'c3']) {
+      connection.ws.send(JSON.stringify({ type: 'command', id, elementId: 'u1', action: 'set', payload: {}, data: {} }));
+    }
+    await waitFor(() => connection.messages.length === 2);
+    assert.equal(connection.messages[1].id, 'c3');
+    assert.equal(connection.messages[1].ok, false);
+    assert.match(connection.messages[1].error, /occupé/);
+    release();
+    await waitFor(() => connection.messages.length === 4);
+    assert.deepEqual(connection.messages.slice(2).map((message) => [message.id, message.ok]), [['c1', true], ['c2', true]]);
+  } finally {
+    agent.stop();
+    await companion.stop();
+  }
+});

@@ -705,3 +705,51 @@ test('mesh-client : un reset en attente ne peut pas être écrasé par un autre 
   assert.equal(state.pendingNodeReset.uuid, firstUuid, 'l\'intention de reset du premier nœud doit rester durable');
   assert.deepEqual(state.nodes.map((node) => node.uuid), [firstUuid]);
 });
+
+function blockedDiscoverClient({ clock, commandDeadlineMs } = {}) {
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const client = createMeshClient({
+    getState: () => createEmptyMeshState(),
+    persistState: async () => {},
+    scanForLampAdvertisements: async () => { await blocked; return []; },
+    commandDeadlineMs,
+    now: () => clock.now
+  });
+  return { client, release: () => release() };
+}
+
+test('mesh-client : une commande de lampe restée en file au-delà de l’échéance est abandonnée sans rien émettre', async () => {
+  const clock = { now: 0 };
+  const { client, release } = blockedDiscoverClient({ clock, commandDeadlineMs: 5000 });
+  const scan = client.discover({ timeoutMs: 10 });
+  const late = client.setPower(['ab'.repeat(16)], { on: true });
+  clock.now = 6000;
+  release();
+  await scan;
+  await assert.rejects(late, (error) => error.code === 'SMALLRIG_COMMAND_EXPIRED');
+});
+
+test('mesh-client : une commande prise avant son échéance est bien exécutée', async () => {
+  const clock = { now: 0 };
+  const { client, release } = blockedDiscoverClient({ clock, commandDeadlineMs: 5000 });
+  const scan = client.discover({ timeoutMs: 10 });
+  const onTime = client.setPower(['ab'.repeat(16)], { on: true });
+  clock.now = 4000;
+  release();
+  await scan;
+  // Exécutée : elle échoue plus loin, sur la lampe inconnue, et pas sur l'échéance.
+  await assert.rejects(onTime, (error) => error.code !== 'SMALLRIG_COMMAND_EXPIRED');
+});
+
+test('mesh-client : stop() passe devant les commandes en attente, abandonnées à leur tour', async () => {
+  const clock = { now: 0 };
+  const { client, release } = blockedDiscoverClient({ clock, commandDeadlineMs: 0 });
+  const scan = client.discover({ timeoutMs: 10 });
+  const queued = client.setHsi(['ab'.repeat(16)], { hue: 0, sat: 100, intensity: 50 });
+  const stopped = client.stop();
+  release();
+  await scan;
+  await assert.rejects(queued, (error) => error.code === 'SMALLRIG_STOPPING');
+  await stopped;
+});

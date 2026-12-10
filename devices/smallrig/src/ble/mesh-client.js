@@ -500,18 +500,58 @@ export function createMeshClient({
   waitForProxyAdvertisement,
   runProvisioningFn = runProvisioning,
   seqBlockSize = 100,
-  provisionerAddress: forcedProvisionerAddress
+  provisionerAddress: forcedProvisionerAddress,
+  // Délai au-delà duquel une commande de lampe encore en file n'est plus exécutée : le
+  // compagnon l'a abandonnée (DEVICE_TIMEOUT, 5 s par défaut), la jouer plus tard ne
+  // ferait que rejouer un flash périmé. 0 = pas d'échéance.
+  commandDeadlineMs = 5000,
+  now = Date.now
 }) {
   const scanForDisplayFn = scanForDisplay || scanForLampAdvertisements;
   let proxySession = null;
   let proxyConn = null;
   const nodeResponseChains = new Map();
   let operationChain = Promise.resolve();
+  let stopping = false;
+  // Échéance de la commande de lampe en cours (la file est exclusive : une seule à la fois).
+  let activeCommandExpiresAt = null;
 
   function enqueueOperation(task) {
     const queued = operationChain.then(task);
     operationChain = queued.catch(() => {});
     return queued;
+  }
+
+  // Commande de lampe (set/lecture) : abandonnée sans rien émettre si son tour arrive après
+  // son échéance ou pendant l'arrêt. Une reconnexion BLE lente (scan de 8 s, ouverture de
+  // worker jusqu'à 50 s) ne fait donc plus s'empiler des commandes rejouées en différé.
+  function enqueueCommand(task) {
+    const enqueuedAt = now();
+    return enqueueOperation(async () => {
+      if (stopping) {
+        const error = new Error('Arrêt en cours : commande abandonnée');
+        error.code = 'SMALLRIG_STOPPING';
+        throw error;
+      }
+      activeCommandExpiresAt = commandDeadlineMs > 0 ? enqueuedAt + commandDeadlineMs : null;
+      try {
+        assertCommandFresh();
+        return await task();
+      } finally {
+        activeCommandExpiresAt = null;
+      }
+    });
+  }
+
+  // Vérifiée avant de prendre son tour ET juste avant d'émettre (après un éventuel
+  // rétablissement de session Proxy, qui peut à lui seul dépasser l'échéance).
+  function assertCommandFresh() {
+    if (activeCommandExpiresAt === null) return;
+    const lateMs = now() - activeCommandExpiresAt;
+    if (lateMs <= 0) return;
+    const error = new Error(`Commande abandonnée : échéance de ${commandDeadlineMs} ms dépassée (Bluetooth occupé par une reconnexion), rien n'a été émis`);
+    error.code = 'SMALLRIG_COMMAND_EXPIRED';
+    throw error;
   }
 
   function seqAllocator() {
@@ -1160,6 +1200,7 @@ export function createMeshClient({
   async function sendLqToNode(node, lqFrame) {
     const state = getState();
     const session = await ensureProxySession();
+    assertCommandFresh();
     const appKey = appKeyBuffer(state);
     const aid = deriveAppKeyAid(appKey);
     const accessPayload = buildVendorAccessPayload(lqFrame);
@@ -1203,6 +1244,7 @@ export function createMeshClient({
     return withNodeResponseLock(nodeAddress, async () => {
       const state = getState();
       const session = await ensureProxySession();
+      assertCommandFresh();
       const appKey = appKeyBuffer(state);
       const aid = deriveAppKeyAid(appKey);
       const src = forcedProvisionerAddress ?? state.provisionerAddress;
@@ -1341,15 +1383,28 @@ export function createMeshClient({
     forget: (payload) => enqueueOperation(() => forget(payload)),
     configureNode: (node) => enqueueOperation(() => configureNode(node)),
     listNodes,
-    setHsi: (...args) => enqueueOperation(() => setHsi(...args)),
-    setCct: (...args) => enqueueOperation(() => setCct(...args)),
-    setRgbw: (...args) => enqueueOperation(() => setRgbw(...args)),
-    setFx: (...args) => enqueueOperation(() => setFx(...args)),
-    setPower: (...args) => enqueueOperation(() => setPower(...args)),
-    readStatus: (...args) => enqueueOperation(() => readStatus(...args)),
-    readCapacity: (...args) => enqueueOperation(() => readCapacity(...args)),
-    readVersion: (...args) => enqueueOperation(() => readVersion(...args)),
+    setHsi: (...args) => enqueueCommand(() => setHsi(...args)),
+    setCct: (...args) => enqueueCommand(() => setCct(...args)),
+    setRgbw: (...args) => enqueueCommand(() => setRgbw(...args)),
+    setFx: (...args) => enqueueCommand(() => setFx(...args)),
+    setPower: (...args) => enqueueCommand(() => setPower(...args)),
+    readStatus: (...args) => enqueueCommand(() => readStatus(...args)),
+    readCapacity: (...args) => enqueueCommand(() => readCapacity(...args)),
+    readVersion: (...args) => enqueueCommand(() => readVersion(...args)),
     healthcheck,
-    stop: () => enqueueOperation(stop)
+    // L'arrêt passe devant les commandes déjà en attente (abandonnées à leur tour) :
+    // sans ça, un arrêt systemd pouvait attendre toute la file jusqu'au SIGKILL.
+    stop: () => {
+      stopping = true;
+      return enqueueOperation(async () => {
+        try {
+          await stop();
+        } finally {
+          // Seules les commandes mises en file AVANT l'arrêt sont abandonnées : le client
+          // reste utilisable ensuite (session Proxy rouverte à la demande).
+          stopping = false;
+        }
+      });
+    }
   };
 }

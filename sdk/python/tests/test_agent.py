@@ -140,3 +140,22 @@ class AgentTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PendingCommandsLimitTest(unittest.TestCase):
+    def test_une_commande_au_dela_du_plafond_est_refusee_tout_de_suite(self):
+        agent = DeviceAgent("ws://x", "kxd_t", "lampes", max_pending_commands=2)
+
+        @agent.action("u1", "set")
+        async def slow_set(payload, data):
+            await asyncio.sleep(0.2)
+            return {"applied": True}
+
+        companion = asyncio.run(run_agent_against(agent, [
+            {"id": f"c{index}", "elementId": "u1", "action": "set", "payload": {}, "data": {}} for index in (1, 2, 3)
+        ]))
+
+        self.assertEqual(companion.acks[0]["id"], "c3")
+        self.assertFalse(companion.acks[0]["ok"])
+        self.assertIn("occupé", companion.acks[0]["error"])
+        self.assertEqual(sorted((ack["id"], ack["ok"]) for ack in companion.acks[1:]), [("c1", True), ("c2", True)])

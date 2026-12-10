@@ -111,7 +111,6 @@ export function createLampController(config = {}) {
   const maxLamps = Math.max(1, Math.min(200, Math.trunc(config.maxLamps) || 50));
 
   let state = parseMeshState(config.meshStateJson);
-  let persistenceFailure = null;
 
   async function persistState(nextState) {
     if (config.onStateChange) {
@@ -120,20 +119,19 @@ export function createLampController(config = {}) {
       } catch (err) {
         const failure = new Error(`Échec de la persistance de l’état Mesh SmallRig : ${err.message}`, { cause: err });
         failure.code = 'SMALLRIG_STATE_PERSIST_FAILED';
-        persistenceFailure = failure;
+        // L'échec ne concerne que l'opération en cours : l'état en mémoire n'a pas été
+        // remplacé, et une réservation de SEQ non écrite est annulée par le mesh-client
+        // (qui condamne aussi la session Proxy). La commande suivante retentera donc la
+        // persistance avant toute émission, au lieu de rester bloquée jusqu'au redémarrage.
         log.error(failure.message);
         throw failure;
       }
     }
     state = nextState;
-    persistenceFailure = null;
   }
 
   const client = createMeshClient({
-    getState: () => {
-      if (persistenceFailure) throw persistenceFailure;
-      return state;
-    },
+    getState: () => state,
     persistState,
     scanForLampAdvertisements: async (...args) => (await loadBleTransport()).scanForLampAdvertisements(...args),
     scanForDisplay: async (...args) => (await loadBleTransport()).scanForLampAdvertisements(...args),
