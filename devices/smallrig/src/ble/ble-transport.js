@@ -107,7 +107,7 @@ export function parseLampAdvertisement(device) {
 // production : CPU bas, aucune réponse) — distinct du piège ci-dessus, mais avec le
 // même symptôme. Cette fonction reste utilisée telle quelle par provision()/
 // reconnexion (qui ont besoin d'un handle `device` réel, non sérialisable entre
-// processus) ; l'écran "Scanner" de l'UI passe par `scanForLampAdvertisements`
+// processus) ; la découverte (`klixa-smallrig scan`) passe par `scanForLampAdvertisements`
 // ci-dessous, qui isole cet appel dans un processus séparé avec un timeout dur — voir
 // ble-scan-worker.js pour le pourquoi.
 // `stopWhen` (optionnel) : prédicat appelé sur chaque annonce de lampe parsée — s'il
@@ -119,10 +119,10 @@ export function parseLampAdvertisement(device) {
 // l'arrêt passe par le même `cancelRequest()` que le chemin nominal, la contrainte
 // « jamais scan + connect concurrents » (SimpleBLE/WinRT) reste respectée.
 export async function scanForLampAdvertisementsInProcess({ timeoutMs = 6000, adapterIndex, stopWhen } = {}) {
-  // Import volontairement local. En desktop, ce module est aussi chargé par le
-  // processus principal Electron : charger l'addon SimpleBLE à ce niveau y ferait
-  // exécuter ses appels WinRT synchrones sur le thread UI/COM STA. Cette fonction
-  // n'est appelée que dans les workers Node dédiés (scan/session) ou les diagnostics.
+  // Import volontairement local. Ce module est aussi chargé par le processus principal
+  // de l'agent : charger l'addon SimpleBLE à ce niveau y ferait exécuter ses appels
+  // WinRT synchrones et bloquerait la connexion au compagnon. Cette fonction n'est
+  // appelée que dans les workers Node dédiés (scan/session) ou les diagnostics.
   const { Bluetooth, getAdapters } = await import('webbluetooth');
   const found = new Map();
   const availableAdapters = getAdapters();
@@ -202,11 +202,11 @@ export async function scanForLampAdvertisementsInProcess({ timeoutMs = 6000, ada
   return [...found.values()];
 }
 
-// Scan d'affichage (bouton "Scanner" de l'UI / commande `smallrig.discover`), isolé
+// Scan d'affichage (commande `klixa-smallrig scan`, `discover()` du mesh-client), isolé
 // dans un processus enfant dédié avec un timeout DUR (kill forcé). Un timeout côté JS
 // dans CE process (Promise.race, setTimeout) ne suffirait pas : si l'appel natif
 // bloque la boucle d'événements du process principal, plus rien ne s'y exécute — y
-// compris les timers — et tout le compagnon (Hue/OBS/Streamer.bot inclus) resterait
+// compris les timers — et tout l'agent (connexion au compagnon incluse) resterait
 // figé avec lui. En isolant l'appel, seul ce processus enfant peut se bloquer ; le
 // process principal reste réactif et peut le tuer de force s'il ne répond pas à temps.
 // Retourne des champs simples (deviceUuid/networkId en hex string) et un sélecteur
@@ -330,7 +330,7 @@ export async function openGattConnection(device, { serviceUuid, dataInUuid, data
         onData?.(toBuffer(view));
       } catch (error) {
         // Une notification radio mal formée ne doit pas devenir une exception globale
-        // capable d'arrêter tout Electron. La transaction en cours expirera proprement.
+        // capable d'arrêter tout l'agent. La transaction en cours expirera proprement.
         log.warn('Notification GATT SmallRig ignorée', error?.message || String(error));
       }
     };
@@ -457,9 +457,9 @@ function deserializeWorkerError(serialized, fallbackMessage) {
 
 // Lance un processus Node dédié qui possède l'adaptateur, le BluetoothDevice et la
 // connexion GATT pendant toute la session. Aucun appel webbluetooth/SimpleBLE/WinRT
-// n'est ainsi exécuté dans le processus principal Electron (COM STA + thread UI).
+// n'est ainsi exécuté dans le processus principal de l'agent (COM STA sous Windows).
 // Le timeout est réellement dur : si WinRT reste bloqué dans un appel synchrone, le
-// parent peut tuer uniquement ce worker et continuer à servir le reste du compagnon.
+// parent peut tuer uniquement ce worker et rester connecté au compagnon.
 export async function openBrokeredGattConnection(mode, selector, {
   onData,
   scanTimeoutMs = 8000,
@@ -650,7 +650,7 @@ export async function waitForProxyAdvertisement({ timeoutMs = 5000, retryDelayMs
   const deadline = Date.now() + timeoutMs;
   // Fenêtres assez longues pour recevoir les Service Data complètes. Ce scan reste
   // isolé ; la future connexion rescannera la même identité dans son worker de
-  // session. Aucun handle natif ne traverse donc l'IPC ni le processus Electron.
+  // session. Aucun handle natif ne traverse donc l'IPC ni le processus principal.
   const minSubScanMs = 6000;
   let lastError;
   while (Date.now() < deadline) {

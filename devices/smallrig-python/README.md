@@ -30,7 +30,7 @@ git clone https://github.com/poncho-dlv/klixa-lan-devices.git
 cd klixa-lan-devices/devices/smallrig-python
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-cp .env.example .env     # puis renseigner COMPANION_URL et DEVICE_TOKEN
+install -m 600 .env.example .env   # lisible par vous seul (token) ; puis renseigner COMPANION_URL et DEVICE_TOKEN
 ```
 
 Dans l'app **Klixa Companion** (sur le PC) : activer « Autoriser les appareils LAN à se connecter », ouvrir la page

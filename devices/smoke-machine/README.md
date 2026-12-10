@@ -19,7 +19,7 @@ sudo apt update && sudo apt install -y python3 python3-pip
 mkdir -p ~/klixa-device-agent && cd ~/klixa-device-agent
 # Copier ici : smoke_relay.py, klixa_device_agent.py, requirements.txt, .env.example
 pip3 install -r requirements.txt --break-system-packages
-cp .env.example .env     # puis renseigner COMPANION_URL et DEVICE_TOKEN
+install -m 600 .env.example .env   # lisible par vous seul (token) ; puis renseigner COMPANION_URL et DEVICE_TOKEN
 python3 smoke_relay.py
 ```
 

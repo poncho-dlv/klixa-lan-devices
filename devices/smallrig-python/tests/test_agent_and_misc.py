@@ -169,6 +169,72 @@ class ColorTests(unittest.TestCase):
             lamps_module.assert_light_command_results("Test", "u", [[]])
 
 
+class FakeMeshClient:
+    """Faux client mesh : enregistre les commandes, lectures d'état programmables."""
+
+    def __init__(self):
+        self.calls, self.failing_reads = [], True
+
+    def list_nodes(self):
+        return [{"uuid": "u1", "name": "Bureau"}]
+
+    async def set_power(self, uuids, on, level=None):
+        self.calls.append(("power", on))
+        return [{"ok": True, "uuid": uuid} for uuid in uuids]
+
+    async def set_hsi(self, uuids, hue, sat, intensity):
+        self.calls.append(("hsi", hue, sat, intensity))
+        return [{"ok": True, "uuid": uuid} for uuid in uuids]
+
+    async def set_fx(self, uuids, mode, param1, param2):
+        self.calls.append(("fx", mode))
+        return [{"ok": True, "uuid": uuid} for uuid in uuids]
+
+    async def read_status(self, uuid, **_):
+        if self.failing_reads:
+            raise TimeoutError("Délai dépassé")
+        return {"type": "hsi", "hue": 200, "sat": 80, "intensity": 55}
+
+    async def read_capacity(self, uuid, **_):
+        if self.failing_reads:
+            raise TimeoutError("Délai dépassé")
+        return {"powered_on": True}
+
+
+def make_controller_with_fake_client():
+    ble = SimpleNamespace(scan_for_lamp_advertisements=None, open_provisioning_connection=None,
+                          open_proxy_connection=None, wait_for_proxy_advertisement=None)
+    controller = lamps_module.LampController(ble=ble)
+    controller.client = FakeMeshClient()
+    return controller
+
+
+class LampControllerTests(unittest.TestCase):
+    def test_black_turns_the_lamp_off_instead_of_white(self):
+        controller = make_controller_with_fake_client()
+
+        async def scenario():
+            await controller.set_state("u1", {"on": True, "color": "#000000", "brightness": 70})
+            after_black = await controller.get_state("u1")
+            await controller.set_state("u1", {"on": True, "color": "#000000", "fx": "2"})  # l'effet garde la priorité
+            return after_black
+
+        self.assertEqual(run(scenario()), {"on": False})
+        self.assertEqual(controller.client.calls, [("power", False), ("fx", 2)])
+
+    def test_failed_snapshot_reads_give_no_state_and_are_not_cached(self):
+        controller = make_controller_with_fake_client()
+
+        async def scenario():
+            first = await controller.get_state("u1")
+            controller.client.failing_reads = False
+            return first, await controller.get_state("u1")
+
+        first, second = run(scenario())
+        self.assertEqual(first, {})
+        self.assertEqual(second, {"on": True, "color": lamps_module.hue_sat_to_hex(200, 80), "brightness": 55})
+
+
 class ConfigAndStateFileTests(unittest.TestCase):
     def test_config_defaults_and_overrides(self):
         config = load_config({})

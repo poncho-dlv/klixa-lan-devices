@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
-import { createDeviceAgent, PROTOCOL_VERSION } from '../src/device-agent.js';
+import { createDeviceAgent, isLoopbackUrl, PROTOCOL_VERSION } from '../src/device-agent.js';
 
 async function startCompanion() {
   const server = http.createServer();
@@ -130,5 +130,70 @@ test('l’agent refuse tout de suite une commande au-delà de son plafond de com
   } finally {
     agent.stop();
     await companion.stop();
+  }
+});
+
+test('l’agent ignore les messages JSON non objets (null, nombre, chaîne, tableau) sans s’arrêter', async () => {
+  const companion = await startCompanion();
+  const agent = createDeviceAgent({
+    url: companion.url, token: 't', deviceId: 'd', getElements: () => [], onCommand: async () => ({ done: true })
+  });
+  try {
+    agent.start();
+    await waitFor(() => companion.connections.length === 1 && companion.connections[0].messages.length === 1);
+    const [connection] = companion.connections;
+    for (const raw of ['null', '42', '"x"', '[]', '{nope']) connection.ws.send(raw);
+    connection.ws.send(JSON.stringify({ type: 'command', id: 'c1', elementId: 'u1', action: 'set', payload: {}, data: {} }));
+    await waitFor(() => connection.messages.length === 2);
+    assert.deepEqual(connection.messages[1], { type: 'ack', id: 'c1', ok: true, result: { done: true } });
+    assert.equal(companion.connections.length, 1);
+  } finally {
+    agent.stop();
+    await companion.stop();
+  }
+});
+
+test('l’agent abandonne une connexion sans ping du compagnon et se reconnecte', async () => {
+  const companion = await startCompanion();
+  const agent = createDeviceAgent({
+    url: companion.url, token: 't', deviceId: 'd', getElements: () => [], onCommand: async () => ({}),
+    heartbeatTimeoutMs: 150, reconnectMinMs: 20, reconnectMaxMs: 40
+  });
+  try {
+    agent.start();
+    // Le faux compagnon n'envoie aucun ping : connexion « à demi ouverte » vue de l'agent.
+    await waitFor(() => companion.connections.length === 2);
+  } finally {
+    agent.stop();
+    await companion.stop();
+  }
+});
+
+test('l’agent garde une connexion dont le compagnon envoie des pings', async () => {
+  const companion = await startCompanion();
+  const agent = createDeviceAgent({
+    url: companion.url, token: 't', deviceId: 'd', getElements: () => [], onCommand: async () => ({}),
+    heartbeatTimeoutMs: 150, reconnectMinMs: 20, reconnectMaxMs: 40
+  });
+  let pinger;
+  try {
+    agent.start();
+    await waitFor(() => companion.connections.length === 1);
+    pinger = setInterval(() => companion.connections[0].ws.ping(), 40);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(companion.connections.length, 1);
+  } finally {
+    clearInterval(pinger);
+    agent.stop();
+    await companion.stop();
+  }
+});
+
+test('isLoopbackUrl : seule la boucle locale est considérée sûre pour un token en clair', () => {
+  for (const url of ['ws://127.0.0.1:8786/devices/ws', 'ws://localhost:8786/devices/ws', 'ws://[::1]:8786/devices/ws', 'ws://127.1.2.3/x']) {
+    assert.equal(isLoopbackUrl(url), true, url);
+  }
+  for (const url of ['ws://192.168.1.30:8786/devices/ws', 'ws://127.0.0.1.evil.example/x', 'pas une url', '']) {
+    assert.equal(isLoopbackUrl(url), false, url);
   }
 });

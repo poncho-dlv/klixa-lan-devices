@@ -1,7 +1,7 @@
 // Orchestrateur mesh : combine crypto, network-layer, transport-layer, proxy-pdu,
 // provisioning et lq-protocol par-dessus le transport BLE réel (ble-transport.js) pour
 // offrir une API haut niveau — scan, provisioning, configuration, envoi de commandes,
-// lecture d'état — consommée par index.js (les commandes `smallrig.*`).
+// lecture d'état — consommée par lamps.js (contrôleur des lampes de l'agent).
 //
 // [Couche la moins testable en CI] Un firmware RM75 simulé couvre le parcours complet
 // (provisioning, configuration, commandes et reprises), mais la validation radio du
@@ -488,7 +488,7 @@ export function createMeshClient({
   getState,
   persistState,
   scanForLampAdvertisements,
-  // Scan utilisé UNIQUEMENT par discover() (bouton "Scanner" de l'UI, affichage pur —
+  // Scan utilisé UNIQUEMENT par discover() (commande `klixa-smallrig scan`, affichage pur —
   // pas de connexion GATT derrière). Peut être isolé dans un processus séparé
   // (cf. ble-transport.js#scanForLampAdvertisements côté isolé) sans casser
   // provision()/ensureProxySession(), qui ont besoin d'un handle `device` réel pour se
@@ -652,7 +652,7 @@ export function createMeshClient({
 
   async function ensureProxySession() {
     if (proxySession?.connected) return proxySession;
-    // Mutex : deux commandes simultanées (index.js pilote les lampes en concurrence)
+    // Mutex : deux commandes simultanées (l'agent exécute les commandes du compagnon en concurrence)
     // ne doivent pas ouvrir deux connexions GATT en parallèle vers la même lampe — la
     // seconde échouerait (un périphérique BLE n'accepte qu'un central à la fois) et la
     // première resterait ouverte sans être référencée.
@@ -786,7 +786,7 @@ export function createMeshClient({
 
     // Tous les scans et toute la session GATT sont exécutés dans des processus Node
     // dédiés. Chaque tentative refait un scan puis ouvre un worker neuf : aucun handle
-    // WinRT périmé et aucun appel natif ne restent dans le processus Electron.
+    // WinRT périmé et aucun appel natif ne restent dans le processus principal.
     const PROVISION_ATTEMPTS = 3;
     let conn = null;
     let target = null;
@@ -1233,8 +1233,8 @@ export function createMeshClient({
 
   // `closeOnTimeout` casse volontairement toute la session Proxy après un échec de
   // lecture (cf. commentaire ci-dessous) : correct, mais un lecteur BEST-EFFORT à
-  // haute fréquence (snapshot avant blink, cf. index.js#snapshotLightState, appelé à
-  // CHAQUE alerte/test) transformait un simple timeout de lecture en re-scan + re-connexion
+  // haute fréquence (état d'avant une alerte, cf. lamps.js#getState, demandé par le
+  // compagnon à CHAQUE alerte/test) transformait un simple timeout de lecture en re-scan + re-connexion
   // complète (plusieurs secondes) pour la commande suivante, y compris une commande
   // d'écriture (couleur) qui n'a elle-même jamais besoin de teardown. Un appelant qui
   // n'a pas besoin de cette garantie (résultat déjà toléré `null` en cas d'échec) peut
@@ -1377,6 +1377,8 @@ export function createMeshClient({
     await closeProxy();
   }
 
+  // `setRgbw`, `readVersion` et `healthcheck` ne servent pas à l'agent (diagnostic et API
+  // mesh complète de la RM75, gardés à l'identique du portage Python).
   return {
     discover: (payload) => enqueueOperation(() => discover(payload)),
     provision: (payload) => enqueueOperation(() => provision(payload)),

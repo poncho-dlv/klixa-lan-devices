@@ -21,7 +21,7 @@ FX_MODES = {
     "11": "Scintillement TV", "12": "Ampoule défectueuse",
 }
 
-# Lecture de snapshot : timeout court, best-effort (repli sur « allumée »).
+# Lecture de snapshot : timeout court, best-effort (aucun état si les deux lectures échouent).
 _SNAPSHOT_READ = {"timeout_s": 1.2, "close_on_timeout": False}
 _STATUS_READ = {"timeout_s": 12.0}
 
@@ -171,14 +171,17 @@ class LampController:
         wanted = wanted or {}
         self._assert_known(uuid)
 
-        if wanted.get("on") is False:
+        fx = wanted.get("fx")
+        kelvin = wanted.get("kelvin")
+        # Le noir n'a pas de teinte : converti en HSI, il donnerait saturation 0, donc du blanc à l'intensité par
+        # défaut. On éteint la lampe (et la baseline le retient comme tel).
+        black = fx in (None, "") and is_hex_color(wanted.get("color")) and wanted["color"] == "#000000"
+        if wanted.get("on") is False or black:
             await self._execute("Extinction", uuid, lambda: self.client.set_power([uuid], on=False),
                                 {"poweredOn": False})
             return {"applied": True}
 
         intensity = clamp(wanted.get("brightness"), 1, 100, DEFAULT_INTENSITY)
-        fx = wanted.get("fx")
-        kelvin = wanted.get("kelvin")
 
         if fx not in (None, ""):
             try:
@@ -208,7 +211,9 @@ class LampController:
         return {"applied": True}
 
     async def get_state(self, uuid):
-        """État courant au format `set` : baseline logicielle, sinon lecture mesh best-effort, sinon « allumée »."""
+        """État courant au format `set` : baseline logicielle, sinon lecture mesh best-effort. `{}` si les deux
+        lectures échouent : le compagnon n'a alors pas d'état à restaurer, au lieu de prendre un « allumée » inventé
+        pour l'état d'avant (et de laisser la lampe dans la couleur de l'effet)."""
         self._assert_known(uuid)
         baseline = self._baselines.get(uuid)
         if baseline is None:
@@ -221,6 +226,8 @@ class LampController:
                 capacity = await self.client.read_capacity(uuid, **_SNAPSHOT_READ)
             except Exception:  # noqa: BLE001
                 pass
+            if not status and not capacity:
+                return {}  # rien en cache : la prochaine demande retentera la lecture
             baseline = {"status": status, "poweredOn": capacity["powered_on"] if capacity else None}
             self._baselines[uuid] = baseline
         return baseline_to_payload(baseline)

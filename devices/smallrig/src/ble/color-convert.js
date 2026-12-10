@@ -1,7 +1,6 @@
 // Conversion Hex #RRGGBB -> Hue/Saturation (modèle HSI natif des RM75, cf. lq-protocol.js
-// #encodeHsi). Pure et testée, même esprit que hue.js#hexToXy : encode uniquement la
-// chromaticité, l'intensité reste un paramètre séparé (cohérent avec l'API `color`
-// partagée entre intégrations — cf. index.js).
+// #encodeHsi). Pure et testée : encode uniquement la chromaticité, l'intensité reste un
+// paramètre séparé (`brightness` de l'élément `light`, cf. lamps.js#setState).
 export function hexToHueSat(hex) {
   const r = parseInt(hex.slice(1, 3), 16) / 255;
   const g = parseInt(hex.slice(3, 5), 16) / 255;

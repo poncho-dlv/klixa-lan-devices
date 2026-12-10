@@ -6,8 +6,8 @@ connecte AU compagnon (WS sortant, comme le compagnon lui-même se connecte au c
 Klixa), s'annonce avec ses éléments pilotables (switch on/off, etc.), puis reçoit des
 commandes. Protocole complet : klixa-companion/protocol/devices-messages.md.
 
-Usage minimal (voir aussi smoke_relay.py, dans ce même dossier, pour un exemple réel
-complet) :
+Usage minimal (exemple réel complet : devices/smoke-machine/smoke_relay.py du dépôt
+klixa-lan-devices) :
 
     from klixa_device_agent import DeviceAgent
 
@@ -31,16 +31,19 @@ jamais geler la connexion WS, cf. _dispatch_command) ou une coroutine `async def
 `data` est le champ JSON libre du protocole (jamais interprété par Klixa ni le
 compagnon) : sa forme est entièrement à la discrétion de ce script.
 
-Dépendance unique : `websockets` (cf. requirements.txt). Aucune autre lib tierce.
+Dépendance unique : `websockets` >= 13 (cf. requirements.txt de chaque appareil). Aucune
+autre lib tierce.
 """
 
 import asyncio
 import contextlib
 import inspect
+import ipaddress
 import json
 import signal
 import sys
 import time
+from urllib.parse import urlsplit
 
 import websockets
 
@@ -57,13 +60,29 @@ def _log(device_id, message):
 
 
 async def _connect(url, headers):
-    """Compatibilité websockets >=13 (`additional_headers`) et <13 (`extra_headers`) —
-    évite d'imposer une version précise à un script destiné à tourner sur un Raspberry
-    Pi dont le pip peut être ancien."""
+    # websockets >= 13 (`additional_headers`), la version exigée par les requirements.txt. Le ping
+    # par défaut de websockets (20 s) détecte une connexion à demi ouverte (PC du compagnon planté).
+    return await websockets.connect(url, additional_headers=headers)
+
+
+def _is_loopback_url(url):
+    """Vrai si l'URL désigne la machine locale : seule configuration où le token, envoyé en clair
+    sur `ws://`, ne peut pas être reçu par une autre machine du réseau."""
     try:
-        return await websockets.connect(url, additional_headers=headers)
-    except TypeError:
-        return await websockets.connect(url, extra_headers=headers)
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class RegistrationRefused(Exception):
+    """Le compagnon a refusé l'enregistrement (`registered ok:false`) : la reconnexion suit le
+    délai croissant au lieu de reprendre aussitôt."""
 
 
 class DeviceAgent:
@@ -95,6 +114,7 @@ class DeviceAgent:
         self._stopping = False
         self._ws = None
         self._loop = None
+        self._attempt = 0  # tentatives de reconnexion depuis le dernier enregistrement réussi
 
     def action(self, element_id, action_name, *, element_type="switch", element_name=None, params=None):
         """Décorateur : déclare qu'`element_id` sait exécuter `action_name`, et branche
@@ -241,9 +261,13 @@ class DeviceAgent:
             }))
 
             registered = json.loads(await ws.recv())
-            if registered.get("type") != "registered" or not registered.get("ok"):
-                _log(self.device_id, f"Enregistrement refusé : {registered.get('error', registered)}")
-                return
+            if not isinstance(registered, dict) or registered.get("type") != "registered" \
+                    or not registered.get("ok"):
+                error = registered.get("error", registered) if isinstance(registered, dict) else registered
+                await ws.close()
+                raise RegistrationRefused(f"Enregistrement refusé : {error}")
+            # Seul un enregistrement réussi remet le délai de reconnexion à zéro (comme l'agent Node).
+            self._attempt = 0
             _log(self.device_id, "Connecté et enregistré auprès du compagnon.")
 
             pending_tasks = set()
@@ -252,7 +276,8 @@ class DeviceAgent:
                     message = json.loads(raw)
                 except json.JSONDecodeError:
                     continue
-                if message.get("type") != "command":
+                # `null`, un nombre, une chaîne ou un tableau (JSON valide) : ignorés, comme un JSON invalide.
+                if not isinstance(message, dict) or message.get("type") != "command":
                     continue
                 if len(pending_tasks) >= self.max_pending_commands:
                     _log(self.device_id, f"Commande {message.get('elementId')}.{message.get('action')} refusée : "
@@ -270,11 +295,18 @@ class DeviceAgent:
 
     async def _run_forever(self):
         self._loop = asyncio.get_running_loop()
-        attempt = 0
+        self._attempt = 0
+        if not self.companion_url.lower().startswith("wss:") and not _is_loopback_url(self.companion_url):
+            # Le token part en clair (ws://, aucune authentification du serveur) : toute machine qui
+            # répond à cette adresse (IP réattribuée, usurpation ARP) le reçoit.
+            _log(self.device_id, f"Attention : {self.companion_url} n'est pas en boucle locale, le token circule "
+                                 "en clair sur le réseau. Utilisez une IP fixe (bail DHCP réservé) sur un réseau "
+                                 "de confiance.")
         while not self._stopping:
             try:
                 await self._run_once()
-                attempt = 0  # une connexion qui a tenu un moment réinitialise le backoff
+            except RegistrationRefused as error:
+                _log(self.device_id, str(error))
             except (websockets.exceptions.ConnectionClosed, OSError) as error:
                 _log(self.device_id, f"Connexion perdue : {error}")
             except Exception as error:  # noqa: BLE001 - ne jamais arrêter l'agent sur une erreur inattendue
@@ -282,9 +314,11 @@ class DeviceAgent:
 
             if self._stopping:
                 break
-            attempt += 1
-            delay = min(self.reconnect_max_s, self.reconnect_min_s * (2 ** (attempt - 1)))
-            _log(self.device_id, f"Reconnexion dans {delay:.1f}s (tentative {attempt})")
+            # Remis à zéro par un enregistrement réussi (dans _run_once) : une session enregistrée qui tombe,
+            # proprement ou non, repart à reconnect_min_s ; un refus ou un échec de connexion fait croître le délai.
+            self._attempt += 1
+            delay = min(self.reconnect_max_s, self.reconnect_min_s * (2 ** (self._attempt - 1)))
+            _log(self.device_id, f"Reconnexion dans {delay:.1f}s (tentative {self._attempt})")
             await asyncio.sleep(delay)
 
     def stop(self):
@@ -308,7 +342,7 @@ class DeviceAgent:
 
     def run(self):
         """Point d'entrée bloquant — gère aussi l'arrêt propre sur Ctrl+C/SIGTERM
-        (utile pour un service systemd, cf. rpi/klixa-smoke-relay.service)."""
+        (utile pour un service systemd, cf. devices/smoke-machine/klixa-smoke-relay.service)."""
         try:
             asyncio.run(self.serve())
         except KeyboardInterrupt:

@@ -13,5 +13,21 @@ ExecStart=/usr/bin/python3 /home/rpi_user/klixa-device-agent/smoke_relay.py
 Restart=on-failure
 RestartSec=3
 
+# Durcissement : le script ne voit le système qu'en lecture et n'écrit que dans son dossier.
+# /dev reste accessible (GPIO : /dev/gpiochip*, /dev/gpiomem) : pas de PrivateDevices.
+# Le compte doit pouvoir piloter le GPIO (groupe gpio sur Raspberry Pi OS).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/rpi_user/klixa-device-agent
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
 [Install]
 WantedBy=multi-user.target

@@ -20,7 +20,7 @@ function loadBleTransport() {
 }
 
 const DEFAULT_INTENSITY = 85;
-// Lecture de snapshot : timeout court, best-effort (repli sur « allumée »).
+// Lecture de snapshot : timeout court, best-effort (aucun état si les deux lectures échouent).
 const SNAPSHOT_READ_OPTIONS = { timeoutMs: 1200, closeOnTimeout: false };
 const STATUS_READ_OPTIONS = { timeoutMs: 12000 };
 
@@ -105,7 +105,8 @@ export function assertLightCommandResults(command, uuid, batches) {
  * séquences) persisté par `config.onStateChange`. Pilote UNE lampe à la fois (le script d'appareil
  * LAN expose chaque lampe comme un élément `light`) ; le maintien temporaire et la restauration sont
  * faits par le compagnon, ce contrôleur ne fournit que `setState` et `getState`.
- * @param {{ meshStateJson?: string, onStateChange?: (json: string) => Promise<void>, maxLamps?: number, seqBlockSize?: number }} config
+ * `createClient` (défaut : `createMeshClient`) n'est remplacé que par les tests.
+ * @param {{ meshStateJson?: string, onStateChange?: (json: string) => Promise<void>, maxLamps?: number, seqBlockSize?: number, createClient?: typeof createMeshClient }} config
  */
 export function createLampController(config = {}) {
   const maxLamps = Math.max(1, Math.min(200, Math.trunc(config.maxLamps) || 50));
@@ -130,7 +131,7 @@ export function createLampController(config = {}) {
     state = nextState;
   }
 
-  const client = createMeshClient({
+  const client = (config.createClient || createMeshClient)({
     getState: () => state,
     persistState,
     scanForLampAdvertisements: async (...args) => (await loadBleTransport()).scanForLampAdvertisements(...args),
@@ -161,14 +162,17 @@ export function createLampController(config = {}) {
   async function setState(uuid, wanted = {}) {
     assertKnown(uuid);
 
-    if (wanted.on === false) {
+    const hasFx = wanted.fx !== undefined && wanted.fx !== null && wanted.fx !== '';
+    // Le noir n'a pas de teinte : converti en HSI, il donnerait saturation 0, donc du blanc à
+    // l'intensité par défaut. On éteint la lampe (et la baseline le retient comme tel).
+    if (wanted.on === false || (!hasFx && isHexColor(wanted.color) && /^#0{6}$/.test(wanted.color))) {
       await execute('Extinction', uuid, () => client.setPower([uuid], { on: false }), { poweredOn: false });
       return { applied: true };
     }
 
     const intensity = clamp(wanted.brightness, 1, 100, DEFAULT_INTENSITY);
 
-    if (wanted.fx !== undefined && wanted.fx !== null && wanted.fx !== '') {
+    if (hasFx) {
       const mode = Math.trunc(Number(wanted.fx));
       if (!(mode >= 1 && mode <= 12)) throw new Error(`Effet inconnu : ${wanted.fx}`);
       await execute('Effet dynamique', uuid, () => client.setFx([uuid], { mode, param1: 0, param2: 0 }),
@@ -190,7 +194,11 @@ export function createLampController(config = {}) {
     return { applied: true };
   }
 
-  /** État courant au format `set` (baseline logicielle, sinon lecture mesh best-effort, sinon « allumée »). */
+  /**
+   * État courant au format `set` (baseline logicielle, sinon lecture mesh best-effort). `{}` si les
+   * deux lectures échouent : le compagnon n'a alors pas d'état à restaurer, au lieu de prendre un
+   * « allumée » inventé pour l'état d'avant (et de laisser la lampe dans la couleur de l'effet).
+   */
   async function getState(uuid) {
     assertKnown(uuid);
 
@@ -200,6 +208,8 @@ export function createLampController(config = {}) {
         client.readStatus(uuid, SNAPSHOT_READ_OPTIONS).catch(() => null),
         client.readCapacity(uuid, SNAPSHOT_READ_OPTIONS).catch(() => null)
       ]);
+      // Rien n'est mis en cache : la prochaine demande retentera la lecture.
+      if (!status && !capacity) return {};
       baseline = { status, poweredOn: capacity?.poweredOn };
       baselineByUuid.set(uuid, baseline);
     }

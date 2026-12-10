@@ -1,8 +1,8 @@
 // Broker GATT SmallRig exécuté dans un processus Node dédié.
 //
 // SimpleBLE Windows expose actuellement des opérations WinRT synchrones. Les appeler
-// depuis le processus principal Electron bloque son thread UI et réutilise son
-// appartement COM STA. Ce worker possède tout le cycle natif (scan -> connexion ->
+// depuis le processus principal de l'agent bloquerait sa boucle d'événements (donc la
+// connexion au compagnon). Ce worker possède tout le cycle natif (scan -> connexion ->
 // notifications/écritures -> fermeture) ; le parent n'échange que des messages IPC
 // sérialisables et peut tuer ce processus si WinRT ne répond plus.
 
@@ -46,7 +46,7 @@ function selectProvisioningTarget(lamps, selector) {
   }
   // Sans identité exploitable, ne jamais provisionner arbitrairement une lampe si
   // plusieurs RM75 sont visibles. Une cible unique reste sûre pour le diagnostic et
-  // les anciennes versions de l'UI qui ne transmettaient pas encore le Device UUID.
+  // un appel qui ne transmet pas le Device UUID.
   return candidates.length === 1 ? candidates[0] : null;
 }
 
@@ -100,7 +100,7 @@ async function openSession({ mode, selector, scanTimeoutMs }) {
     : undefined;
   const lamps = await scanForLampAdvertisementsInProcess({ timeoutMs: scanTimeoutMs, stopWhen });
   // SmallGoGo laisse elle aussi retomber le watcher avant connectGatt. Ce repos est
-  // exécuté dans le worker (jamais sur le thread UI Electron) et évite que WinRT voie
+  // exécuté dans le worker (jamais dans le processus principal) et évite que WinRT voie
   // encore le scan actif au moment d'ouvrir la session GATT.
   await new Promise((resolve) => setTimeout(resolve, 500));
 

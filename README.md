@@ -60,11 +60,12 @@ La fonctionnalité « Appareils LAN » peut être réservée au plan Premium sel
 ## Tests
 
 ```bash
-npm test          # test anti-dérive du SDK + tests Python (SDK, smoke-machine, smallrig-python)
+npm test          # anti-dérive du SDK, unités systemd + tests Python (SDK, smoke-machine, smallrig-python)
 ```
 
-Les tests Python demandent `pip install websockets cryptography bleak`. Les tests de `devices/smallrig` se lancent depuis son dossier
-(`npm install`, `npm test`) : le code Bluetooth réel n'est pas testable sans matériel.
+Les tests Python demandent `pip install -r devices/smallrig-python/requirements.txt` (websockets, cryptography,
+bleak). Les tests de `devices/smallrig` se lancent depuis son dossier (`npm ci`, `npm run lint`, `npm test`), sans
+adaptateur Bluetooth ; la CI lance les deux. Le code Bluetooth réel n'est pas testable sans matériel.
 
 ## Sécurité
 

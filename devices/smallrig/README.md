@@ -33,7 +33,7 @@ Klixa (cloud) ⇄ Klixa Companion ⇄ ce script ⇄ (Bluetooth Mesh) ⇄ lampes 
 ```bash
 npm install
 npm run build:webbluetooth:win     # Windows uniquement
-cp .env.example .env               # puis renseigner DEVICE_TOKEN
+cp .env.example .env               # puis renseigner DEVICE_TOKEN (sous Linux : install -m 600 .env.example .env)
 ```
 
 Dans l'app **Klixa Companion** : activer « Autoriser les appareils LAN à se connecter », ouvrir la page
