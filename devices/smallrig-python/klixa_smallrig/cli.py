@@ -41,7 +41,8 @@ def create_lamps(config, command):
     if command not in READ_ONLY_COMMANDS:
         acquire_state_lock(state_file, command=command)
     return LampController(mesh_state_json=load_persisted_state(state_file), on_state_change=make_state_writer(state_file),
-                          max_lamps=config.max_lamps, seq_block_size=config.seq_block_size)
+                          max_lamps=config.max_lamps, seq_block_size=config.seq_block_size,
+                          off_by_default=command == "run" and config.keep_connected)
 
 
 def build_parser():

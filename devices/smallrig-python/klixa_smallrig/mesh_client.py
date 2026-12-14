@@ -394,7 +394,8 @@ class MeshClient:
     def __init__(self, *, get_state, persist_state, scan_for_lamp_advertisements, open_provisioning_connection,
                  open_proxy_connection, wait_for_proxy_advertisement, scan_for_display=None,
                  run_provisioning_fn=run_provisioning, seq_block_size=100, provisioner_address=None,
-                 configure_settle_s=4.0, configure_retry_delay_s=2.0, command_deadline_s=5.0, clock=time.monotonic):
+                 configure_settle_s=4.0, configure_retry_delay_s=2.0, command_deadline_s=5.0, clock=time.monotonic,
+                 on_session_opened=None):
         self._get_state = get_state
         self._persist_state = persist_state
         self._scan = scan_for_lamp_advertisements
@@ -416,6 +417,8 @@ class MeshClient:
         # 0 = pas d'échéance.
         self._command_deadline_s = command_deadline_s
         self._clock = clock
+        # Appelé à chaque nouvelle session Proxy de commande, avant toute émission sur celle-ci.
+        self._on_session_opened = on_session_opened
         self._active_command_expires_at = None
         self._stopping = False
         self._node_locks = {}
@@ -522,6 +525,8 @@ class MeshClient:
             self._proxy_conn = conn
             self._proxy_session = session
             self._last_good_proxy_candidate = candidate
+            if self._on_session_opened:
+                self._on_session_opened()
             return session
         except Exception:
             try:

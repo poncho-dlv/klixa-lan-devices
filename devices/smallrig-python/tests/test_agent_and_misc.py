@@ -84,7 +84,7 @@ class KeepConnectedTests(unittest.TestCase):
     def test_reconnects_when_the_session_drops_and_backs_off_on_failures(self):
         class Controller:
             def __init__(self):
-                self.is_connected, self.calls, self.fail = False, 0, 1
+                self.is_connected, self.calls, self.fail, self.syncs = False, 0, 1, 0
 
             def list(self):
                 return [1]
@@ -100,6 +100,10 @@ class KeepConnectedTests(unittest.TestCase):
                     raise RuntimeError("lampe éteinte")
                 self.is_connected = True
 
+            async def sync(self):
+                assert self.is_connected
+                self.syncs += 1
+
         async def scenario():
             controller = Controller()
             task = asyncio.ensure_future(lamps_module.keep_connected(controller, interval_s=0.01, max_backoff_s=0.05))
@@ -109,9 +113,10 @@ class KeepConnectedTests(unittest.TestCase):
             await asyncio.sleep(0.15)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            return first, controller.calls
+            return first, controller.calls, controller.syncs
 
-        first, calls = run(scenario())
+        first, calls, syncs = run(scenario())
+        self.assertGreater(syncs, 0)
         self.assertEqual(first, (2, True))  # un échec, puis la connexion
         self.assertEqual(calls, 3)  # et une reconnexion après la coupure
 

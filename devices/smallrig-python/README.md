@@ -80,10 +80,23 @@ journalctl -u klixa-smallrig -f
 | Élément (une lampe) | `type: "light"`, `id` = uuid mesh de la lampe |
 | Capacités | `onoff`, `dimming`, `color`, `color_temperature` |
 | Effets | les 12 effets matériels RM75 (`fx` = numéro de mode, « 1 » à « 12 ») |
-| `getState` | dernier état écrit par ce script (restauration après un effet temporaire) |
+| `getState` | dernier état demandé à ce script, « éteinte » si aucun (restauration après un effet temporaire) |
 
 La restauration après un effet temporaire est faite par le compagnon (`getState` puis `set`). Un état changé hors de
 ce script (app SmallGoGo, boutons de la lampe) n'est pas vu : la lampe revient au dernier état écrit.
+
+### Éteinte par défaut
+
+Une RM75 peut s'allumer d'elle-même à la mise sous tension. À chaque connexion Bluetooth (démarrage du service ou du
+Raspberry Pi, lampe rebranchée ou revenue à portée), `run` met donc chaque lampe dans l'état voulu :
+
+- rien n'a été demandé depuis le démarrage du service : la lampe est **éteinte** et attend une consigne ;
+- une couleur, un blanc, un effet ou une extinction a été demandé, même avant que la lampe soit connectée : c'est le
+  **dernier état demandé** qui est appliqué. Un effet temporaire (alerte) arrivé trop tôt n'est pas rejoué.
+
+Les demandes ne sont pas conservées d'un démarrage à l'autre : relancer le service éteint les lampes. Ce comportement
+exige `SMALLRIG_KEEP_CONNECTED=1` (défaut). Limite avec plusieurs lampes : une seule porte la connexion et relaie vers
+les autres ; si une **autre** lampe est rebranchée pendant ce temps, le script ne le voit pas et ne l'éteint pas.
 
 La liste des lampes est lue au démarrage : après un `pair` ou un `forget`, relancer `run`.
 
