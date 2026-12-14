@@ -41,16 +41,37 @@ class SmokeRelayTest(unittest.TestCase):
     def make(self, **kwargs):
         relay = FakeRelay()
         clock = FakeClock()
+        kwargs.setdefault("log", lambda _message: None)
         smoke = SmokeRelay(relay, sleeper=clock.sleep, clock=clock, **kwargs)
         return smoke, relay, clock.sleeps, clock
 
-    def test_clamp_borne_la_duree_et_retombe_sur_le_defaut(self):
+    def test_duree_plafonnee_et_defaut_si_absente_ou_illisible(self):
         smoke, _, _, _ = self.make(min_ms=50, max_ms=1500, default_ms=300)
-        self.assertEqual(smoke.clamp_ms(10), 50)
-        self.assertEqual(smoke.clamp_ms(99999), 1500)
-        self.assertEqual(smoke.clamp_ms("700"), 700)
-        self.assertEqual(smoke.clamp_ms(None), 300)
-        self.assertEqual(smoke.clamp_ms("n'importe quoi"), 300)
+        self.assertEqual(smoke.resolve_ms(50), 50)
+        self.assertEqual(smoke.resolve_ms(99999), 1500)
+        self.assertEqual(smoke.resolve_ms("700"), 700)
+        for value in (None, "", "n'importe quoi", float("nan"), float("inf")):
+            with self.subTest(value=value):
+                self.assertEqual(smoke.resolve_ms(value), 300)
+
+    def test_une_duree_trop_courte_est_refusee_sans_toucher_au_relais(self):
+        lines = []
+        smoke, relay, _, _ = self.make(min_ms=50, log=lines.append)
+        for value in (0, 1, -5, 49, "0"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "minimum 50 ms"):
+                smoke.trigger({"durationMs": value}, {})
+        self.assertEqual(relay.events, [])
+        self.assertEqual(lines, [])
+        # Un refus ne consomme ni repos ni budget.
+        self.assertEqual(smoke.trigger({"durationMs": 300}, {}), {"durationMs": 300})
+
+    def test_chaque_impulsion_est_journalisee_les_refus_de_cadence_non(self):
+        lines = []
+        smoke, _, _, _ = self.make(log=lines.append)
+        smoke.trigger({"durationMs": 99999}, {})
+        with self.assertRaises(RuntimeError):
+            smoke.trigger({"durationMs": 300}, {})
+        self.assertEqual(lines, ["Impulsion : 1500 ms (durée demandée : 99999)"])
 
     def test_impulsion_ferme_puis_ouvre_le_relais(self):
         smoke, relay, sleeps, _ = self.make()

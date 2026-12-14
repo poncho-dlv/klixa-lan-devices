@@ -15,7 +15,7 @@ Variables d'environnement (voir .env.example) :
   SMOKE_COOLDOWN_MS            repos minimal entre deux impulsions (défaut 2000 ms)
   SMOKE_MAX_ON_MS_PER_MINUTE   temps de relais fermé autorisé sur 60 s glissantes (défaut 6000, ≤ 30000)
 
-Garde-fous : la durée est toujours bornée, une seule impulsion à la fois (une commande reçue pendant
+Garde-fous : la durée est toujours bornée (trop courte, elle est refusée), une seule impulsion à la fois (une commande reçue pendant
 une impulsion échoue clairement), un repos minimal et un budget par minute limitent la cadence, et le
 relais retombe à « off » dans un `finally`. Ces limites vivent ICI, seul point qui commande le matériel :
 ni Klixa ni le compagnon ne limitent la fréquence des déclenchements (une rafale de follows, un raid,
@@ -54,11 +54,16 @@ def validate_limits(min_ms, max_ms, default_ms, cooldown_ms, max_on_ms_per_minut
         )
 
 
+def log_line(message):
+    # flush : journalctl affiche la ligne au moment de l'impulsion, pas à la vidange du tampon.
+    print(f"[relais] {message}", flush=True)
+
+
 class SmokeRelay:
     """Logique de l'impulsion, indépendante du matériel (`relay` = tout objet avec on()/off())."""
 
     def __init__(self, relay, min_ms=50, max_ms=1500, default_ms=300, cooldown_ms=2000,
-                 max_on_ms_per_minute=6000, sleeper=sleep, clock=monotonic):
+                 max_on_ms_per_minute=6000, sleeper=sleep, clock=monotonic, log=log_line):
         validate_limits(min_ms, max_ms, default_ms, cooldown_ms, max_on_ms_per_minute)
         self.relay = relay
         self.min_ms = min_ms
@@ -68,18 +73,23 @@ class SmokeRelay:
         self.max_on_ms_per_minute = max_on_ms_per_minute
         self._sleep = sleeper
         self._clock = clock
+        self._log = log
         self._last_end = None  # instant (s, horloge monotone) de la fin de la dernière impulsion
         self._history = deque()  # (début en s, durée en ms) des impulsions de la fenêtre glissante
         # Une seule impulsion à la fois (rejet si occupé) : jamais de relais bloqué sur « on » à cause
         # de commandes qui se chevauchent.
         self._lock = threading.Lock()
 
-    def clamp_ms(self, value):
+    def resolve_ms(self, value):
+        """Durée à appliquer : défaut si absente ou illisible, plafonnée au maximum, refusée sous le minimum."""
         try:
             ms = int(value)
-        except (TypeError, ValueError):
-            ms = self.default_ms
-        return max(self.min_ms, min(self.max_ms, ms))
+        except (TypeError, ValueError, OverflowError):
+            return self.default_ms
+        # Surtout pas remontée au minimum : le relais claquerait brièvement sans faire partir la fumée.
+        if ms < self.min_ms:
+            raise ValueError(f"Durée trop courte : {ms} ms (minimum {self.min_ms} ms)")
+        return min(self.max_ms, ms)
 
     def _check_rate(self, now, duration_ms):
         if self._last_end is not None:
@@ -98,7 +108,8 @@ class SmokeRelay:
             )
 
     def trigger(self, payload, data):
-        duration_ms = self.clamp_ms((payload or {}).get("durationMs"))
+        requested = (payload or {}).get("durationMs")
+        duration_ms = self.resolve_ms(requested)
         if not self._lock.acquire(blocking=False):
             raise RuntimeError("Impulsion déjà en cours")
         try:
@@ -107,6 +118,9 @@ class SmokeRelay:
             self._check_rate(start, duration_ms)
             # Comptée avant d'ouvrir : une impulsion interrompue consomme quand même son budget.
             self._history.append((start, duration_ms))
+            # Seule trace d'une impulsion réussie : un claquement du relais sans cette ligne ne vient pas d'une
+            # commande (parasite, câblage, redémarrage du service).
+            self._log(f"Impulsion : {duration_ms} ms (durée demandée : {requested!r})")
             try:
                 self.relay.on()
                 self._sleep(duration_ms / 1000.0)
