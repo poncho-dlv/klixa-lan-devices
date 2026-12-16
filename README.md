@@ -44,7 +44,7 @@ agent.run()
 ```
 
 Pour une **lampe**, utilisez `agent.light(...)` (voir [`sdk/python/README.md`](sdk/python/README.md)) : Klixa la
-propose alors dans les thèmes, les alertes, le BPM et les automatisations, comme une lampe Zigbee.
+propose alors dans les thèmes, les alertes, le BPM et les automatisations, comme une lampe Zigbee du bridge Hue.
 Le client Node.js de référence est [`devices/mesh-light/src/device-agent.js`](devices/mesh-light/src/device-agent.js).
 
 ## Mise en place commune
