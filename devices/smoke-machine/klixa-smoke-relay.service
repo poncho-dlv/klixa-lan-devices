@@ -15,7 +15,7 @@ RestartSec=3
 
 # Durcissement : le script ne voit le système qu'en lecture et n'écrit que dans son dossier.
 # /dev reste accessible (GPIO : /dev/gpiochip*, /dev/gpiomem) : pas de PrivateDevices.
-# Le compte doit pouvoir piloter le GPIO (groupe gpio sur Raspberry Pi OS).
+# Le compte doit pouvoir piloter le GPIO (groupe gpio sur les distributions pour carte ARM).
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

@@ -18,15 +18,15 @@ jobs:
           python-version: '3.12'
       # Versions exigées par les appareils (websockets>=13, cryptography, bleak). gpiozero/lgpio de la machine à
       # fumée ne sont pas installés : smoke_relay.py ne les importe qu'au démarrage réel, les tests s'en passent.
-      - run: pip install -r devices/smallrig-python/requirements.txt
-      # Anti-dérive du SDK + tests Python (SDK, machine à fumée, SmallRig Python).
+      - run: pip install -r devices/mesh-light-python/requirements.txt
+      # Anti-dérive du SDK + tests Python (SDK, machine à fumée, lampes Bluetooth Mesh (Python)).
       - run: npm test
 
-  smallrig-node:
+  mesh-light-node:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: devices/smallrig
+        working-directory: devices/mesh-light
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6

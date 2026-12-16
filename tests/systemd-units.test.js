@@ -8,7 +8,7 @@ const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf
 
 const UNITS = {
   'devices/smoke-machine/klixa-smoke-relay.service': 'devices/smoke-machine/README.md',
-  'devices/smallrig-python/klixa-smallrig.service': 'devices/smallrig-python/README.md'
+  'devices/mesh-light-python/klixa-mesh-light.service': 'devices/mesh-light-python/README.md'
 };
 
 for (const [unit, readme] of Object.entries(UNITS)) {

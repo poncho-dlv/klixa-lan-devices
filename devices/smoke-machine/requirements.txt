@@ -1,5 +1,5 @@
 gpiozero
-# Backend GPIO recommandé sur Raspberry Pi OS récent (Bookworm). Sur ancien OS,
+# Backend GPIO recommandé sur une Debian récente (Bookworm) pour carte ARM. Sur ancien OS,
 # gpiozero retombe sur RPi.GPIO automatiquement.
 lgpio
 # Dépendance de klixa_device_agent.py (connexion WS sortante vers le compagnon).

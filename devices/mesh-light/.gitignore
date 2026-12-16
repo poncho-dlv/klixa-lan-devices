@@ -1,0 +1,8 @@
+node_modules/
+coverage/
+.env
+mesh-light-state.json
+# Verrou d'usage exclusif et temporaires d'écriture atomique de l'état mesh (contiennent les clés)
+mesh-light-state.json.lock
+.mesh-light-state.json.*.tmp
+*.log

@@ -4,9 +4,9 @@ __pycache__/
 .venv/
 venv/
 .env
-smallrig-mesh-state.json
+mesh-light-state.json
 # Verrou d'usage exclusif et temporaires d'écriture atomique de l'état mesh (contiennent les clés)
-smallrig-mesh-state.json.lock
-.smallrig-mesh-state.json.*.tmp
+mesh-light-state.json.lock
+.mesh-light-state.json.*.tmp
 coverage/
 *.log

@@ -18,8 +18,8 @@ dans le dépôt du compagnon.
 | Dossier | Matériel | Langage | Type Klixa |
 | --- | --- | --- | --- |
 | [`devices/smoke-machine`](devices/smoke-machine) | Machine à fumée commandée par un **relais électronique** (nano-ordinateur Linux, GPIO) | Python | élément `switch` (impulsion à durée bornée) |
-| [`devices/smallrig`](devices/smallrig) | Lampes LED **Bluetooth Mesh** (protocole Lq, rétro-conçu) | Node.js | éléments `light` (couleur, intensité, blanc réglable, effets) |
-| [`devices/smallrig-python`](devices/smallrig-python) | Lampes LED **Bluetooth Mesh** — portage Python du précédent, recommandé sur un nano-ordinateur Linux | Python | éléments `light` (identiques) |
+| [`devices/mesh-light`](devices/mesh-light) | Lampes LED **Bluetooth Mesh** (protocole Lq, rétro-conçu) | Node.js | éléments `light` (couleur, intensité, blanc réglable, effets) |
+| [`devices/mesh-light-python`](devices/mesh-light-python) | Lampes LED **Bluetooth Mesh** — portage Python du précédent, recommandé sur un nano-ordinateur Linux | Python | éléments `light` (identiques) |
 
 Chaque dossier est **autonome** (son propre README, ses dépendances, ses tests) : on ne déploie que ce dont on a
 besoin, sur la machine qui est branchée au matériel.
@@ -45,13 +45,13 @@ agent.run()
 
 Pour une **lampe**, utilisez `agent.light(...)` (voir [`sdk/python/README.md`](sdk/python/README.md)) : Klixa la
 propose alors dans les thèmes, les alertes, le BPM et les automatisations, comme une lampe Zigbee.
-Le client Node.js de référence est [`devices/smallrig/src/device-agent.js`](devices/smallrig/src/device-agent.js).
+Le client Node.js de référence est [`devices/mesh-light/src/device-agent.js`](devices/mesh-light/src/device-agent.js).
 
 ## Mise en place commune
 
 1. Dans l'app **Klixa Companion** : activer « Autoriser les appareils LAN à se connecter ».
 2. Page « Appareils LAN » du compagnon → **Générer un token** pour l'identifiant de l'appareil
-   (`smoke-machine`, `smallrig`…) ; le token n'est affiché qu'une fois.
+   (`smoke-machine`, `mesh-light`…) ; le token n'est affiché qu'une fois.
 3. Renseigner `COMPANION_URL`, `DEVICE_TOKEN`, `DEVICE_ID` dans le `.env` du dossier de l'appareil.
 4. Lancer le script ; l'appareil apparaît dans Klixa (Paramètres → Compagnon → Appareils LAN, Automatisations).
 
@@ -60,11 +60,11 @@ La fonctionnalité « Appareils LAN » peut être réservée au plan Premium sel
 ## Tests
 
 ```bash
-npm test          # anti-dérive du SDK, unités systemd + tests Python (SDK, smoke-machine, smallrig-python)
+npm test          # anti-dérive du SDK, unités systemd + tests Python (SDK, smoke-machine, mesh-light-python)
 ```
 
-Les tests Python demandent `pip install -r devices/smallrig-python/requirements.txt` (websockets, cryptography,
-bleak). Les tests de `devices/smallrig` se lancent depuis son dossier (`npm ci`, `npm run lint`, `npm test`), sans
+Les tests Python demandent `pip install -r devices/mesh-light-python/requirements.txt` (websockets, cryptography,
+bleak). Les tests de `devices/mesh-light` se lancent depuis son dossier (`npm ci`, `npm run lint`, `npm test`), sans
 adaptateur Bluetooth ; la CI lance les deux. Le code Bluetooth réel n'est pas testable sans matériel.
 
 ## Sécurité

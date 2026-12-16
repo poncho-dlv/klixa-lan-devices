@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Machine à fumée — un relais électronique piloté par Klixa via le compagnon.
 
-Le Raspberry Pi ferme un relais (GPIO) pendant une durée BORNÉE : l'impulsion fait partir la machine
+La carte ferme un relais (GPIO) pendant une durée BORNÉE : l'impulsion fait partir la machine
 à fumée. Klixa la déclenche depuis la console, une automatisation (follow, raid, récompense…) ou une
 commande de chat. Le script se connecte AU compagnon (WebSocket sortant, aucun port à ouvrir sur le Pi).
 

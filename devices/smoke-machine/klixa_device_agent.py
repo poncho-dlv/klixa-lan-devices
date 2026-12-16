@@ -1,4 +1,4 @@
-"""SDK de référence pour piloter du matériel LAN (Raspberry Pi, ESP...) depuis Klixa,
+"""SDK de référence pour piloter du matériel LAN (nano-ordinateur, microcontrôleur Wi-Fi...) depuis Klixa,
 via le compagnon Klixa Companion.
 
 Le compagnon N'INITIE JAMAIS la connexion vers ce script : c'est CE script qui se
