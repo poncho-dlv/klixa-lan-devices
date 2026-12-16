@@ -1,14 +1,14 @@
-# SmallRig RM75 — lampes Bluetooth Mesh (version Python)
+# Lampes LED Bluetooth Mesh (version Python)
 
-Lampes **SmallRig RM75** (Bluetooth Mesh) exposées à Klixa comme un **appareil LAN**, en **Python**.
+Lampes LED **Bluetooth Mesh** (protocole « Lq ») exposées à Klixa comme un **appareil LAN**, en **Python**.
 
 C'est le portage de [`devices/smallrig`](../smallrig) (Node.js, conservé) : mêmes couches (crypto mesh, réseau,
 transport, provisioning, protocole Lq des lampes), même format de fichier d'état, même comportement côté Klixa.
-Seule la liaison Bluetooth change : `bleak` (BlueZ sur Raspberry Pi) à la place de `webbluetooth` + correctif GATT
+Seule la liaison Bluetooth change : `bleak` (BlueZ sous Linux) à la place de `webbluetooth` + correctif GATT
 Windows, et le SDK Python [`klixa_device_agent.py`](../../sdk/python) pour parler au compagnon.
 
 ```
-Klixa (cloud) ⇄ Klixa Companion ⇄ ce script ⇄ (Bluetooth Mesh) ⇄ lampes RM75
+Klixa (cloud) ⇄ Klixa Companion ⇄ ce script ⇄ (Bluetooth Mesh) ⇄ lampes
 ```
 
 > **Statut :** les couches du protocole sont vérifiées **octet pour octet** contre l'implémentation Node.js et contre
@@ -19,10 +19,10 @@ Klixa (cloud) ⇄ Klixa Companion ⇄ ce script ⇄ (Bluetooth Mesh) ⇄ lampes 
 
 ## Prérequis
 
-- Python ≥ 3.9 et un adaptateur Bluetooth LE actif, sur la machine à portée des lampes (souvent un Raspberry Pi).
+- Python ≥ 3.9 et un adaptateur Bluetooth LE actif, sur la machine à portée des lampes (souvent un nano-ordinateur Linux).
 - Sous Linux : BlueZ (`bluetoothd` actif).
 
-## Installation (Raspberry Pi OS)
+## Installation (Linux, Debian ou dérivée)
 
 ```bash
 sudo apt update && sudo apt install -y git bluez python3-venv
@@ -79,16 +79,16 @@ journalctl -u klixa-smallrig -f
 | Appareil | `DEVICE_ID` (défaut `smallrig`) |
 | Élément (une lampe) | `type: "light"`, `id` = uuid mesh de la lampe |
 | Capacités | `onoff`, `dimming`, `color`, `color_temperature` |
-| Effets | les 12 effets matériels RM75 (`fx` = numéro de mode, « 1 » à « 12 ») |
+| Effets | les 12 effets matériels de la lampe (`fx` = numéro de mode, « 1 » à « 12 ») |
 | `getState` | dernier état demandé à ce script, « éteinte » si aucun (restauration après un effet temporaire) |
 
 La restauration après un effet temporaire est faite par le compagnon (`getState` puis `set`). Un état changé hors de
-ce script (app SmallGoGo, boutons de la lampe) n'est pas vu : la lampe revient au dernier état écrit.
+ce script (app du fabricant, boutons de la lampe) n'est pas vu : la lampe revient au dernier état écrit.
 
 ### Éteinte par défaut
 
-Une RM75 peut s'allumer d'elle-même à la mise sous tension. À chaque connexion Bluetooth (démarrage du service ou du
-Raspberry Pi, lampe rebranchée ou revenue à portée), `run` met donc chaque lampe dans l'état voulu :
+Une lampe peut s'allumer d'elle-même à la mise sous tension. À chaque connexion Bluetooth (démarrage du service ou de la
+machine, lampe rebranchée ou revenue à portée), `run` met donc chaque lampe dans l'état voulu :
 
 - rien n'a été demandé depuis le démarrage du service : la lampe est **éteinte** et attend une consigne ;
 - une couleur, un blanc, un effet ou une extinction a été demandé, même avant que la lampe soit connectée : c'est le

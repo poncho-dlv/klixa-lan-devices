@@ -17,9 +17,9 @@ dans le dépôt du compagnon.
 
 | Dossier | Matériel | Langage | Type Klixa |
 | --- | --- | --- | --- |
-| [`devices/smoke-machine`](devices/smoke-machine) | Machine à fumée commandée par un **relais électronique** (Raspberry Pi, GPIO) | Python | élément `switch` (impulsion à durée bornée) |
-| [`devices/smallrig`](devices/smallrig) | Lampes **SmallRig RM75** (Bluetooth Mesh) | Node.js | éléments `light` (couleur, intensité, blanc réglable, effets) |
-| [`devices/smallrig-python`](devices/smallrig-python) | Lampes **SmallRig RM75** (Bluetooth Mesh) — portage Python du précédent, recommandé sur Raspberry Pi | Python | éléments `light` (identiques) |
+| [`devices/smoke-machine`](devices/smoke-machine) | Machine à fumée commandée par un **relais électronique** (nano-ordinateur Linux, GPIO) | Python | élément `switch` (impulsion à durée bornée) |
+| [`devices/smallrig`](devices/smallrig) | Lampes LED **Bluetooth Mesh** (protocole Lq, rétro-conçu) | Node.js | éléments `light` (couleur, intensité, blanc réglable, effets) |
+| [`devices/smallrig-python`](devices/smallrig-python) | Lampes LED **Bluetooth Mesh** — portage Python du précédent, recommandé sur un nano-ordinateur Linux | Python | éléments `light` (identiques) |
 
 Chaque dossier est **autonome** (son propre README, ses dépendances, ses tests) : on ne déploie que ce dont on a
 besoin, sur la machine qui est branchée au matériel.
@@ -44,7 +44,7 @@ agent.run()
 ```
 
 Pour une **lampe**, utilisez `agent.light(...)` (voir [`sdk/python/README.md`](sdk/python/README.md)) : Klixa la
-propose alors dans les thèmes, les alertes, le BPM et les automatisations, comme une lampe Hue.
+propose alors dans les thèmes, les alertes, le BPM et les automatisations, comme une lampe Zigbee.
 Le client Node.js de référence est [`devices/smallrig/src/device-agent.js`](devices/smallrig/src/device-agent.js).
 
 ## Mise en place commune

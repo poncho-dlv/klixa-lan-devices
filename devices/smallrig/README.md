@@ -1,15 +1,15 @@
-# SmallRig RM75 — lampes Bluetooth Mesh
+# Lampes LED Bluetooth Mesh
 
-Lampes **SmallRig RM75** (Bluetooth Mesh) exposées à Klixa comme un **appareil LAN**.
+Lampes LED **Bluetooth Mesh** (protocole « Lq ») exposées à Klixa comme un **appareil LAN**.
 
-Le support SmallRig repose sur du reverse engineering du protocole de l'app SmallGoGo : il ne fait plus
+Leur support repose sur du reverse engineering du protocole de l'app mobile du fabricant : il ne fait plus
 partie de Klixa ni du compagnon. Ce script en reprend le code (`src/ble/`, inchangé) et le branche sur le
 protocole des appareils LAN du compagnon (voir `klixa-companion/protocol/devices-messages.md` et
 <https://klixa.live/docs/devices>) : chaque lampe appairée devient un élément `light`, pilotable depuis
 les thèmes, les alertes, le BPM et les automatisations de Klixa comme n'importe quelle lampe LAN.
 
 ```
-Klixa (cloud) ⇄ Klixa Companion ⇄ ce script ⇄ (Bluetooth Mesh) ⇄ lampes RM75
+Klixa (cloud) ⇄ Klixa Companion ⇄ ce script ⇄ (Bluetooth Mesh) ⇄ lampes
 ```
 
 > **Statut :** le code Bluetooth/mesh est celui qui tournait dans le compagnon ; l'adaptation au protocole
@@ -17,7 +17,7 @@ Klixa (cloud) ⇄ Klixa Companion ⇄ ce script ⇄ (Bluetooth Mesh) ⇄ lampes 
 > validée sur une lampe réelle**. La plage de température (2500–10000 K) est une valeur usuelle non confirmée.
 
 > **Version Python :** [`devices/smallrig-python`](../smallrig-python) fait la même chose en Python (`bleak`, BlueZ),
-> avec le même format de fichier d'état. C'est la version à privilégier sur un Raspberry Pi ; ne lancez jamais les
+> avec le même format de fichier d'état. C'est la version à privilégier sur un nano-ordinateur Linux ; ne lancez jamais les
 > deux en parallèle.
 
 ## Prérequis
@@ -74,11 +74,11 @@ Pour démarrer avec la machine : tâche planifiée Windows (« à l'ouverture de
 | Appareil | `DEVICE_ID` (défaut `smallrig`) |
 | Élément (une lampe) | `type: "light"`, `id` = uuid mesh de la lampe |
 | Capacités | `onoff`, `dimming`, `color`, `color_temperature` |
-| Effets | les 12 effets matériels RM75 (`fx` = numéro de mode, « 1 » à « 12 ») |
+| Effets | les 12 effets matériels de la lampe (`fx` = numéro de mode, « 1 » à « 12 ») |
 | `getState` | dernier état écrit par ce script (restauration après un effet temporaire) |
 
 La restauration après un effet temporaire est faite par le compagnon (`getState` puis `set`). Un état changé
-hors de ce script (app SmallGoGo, boutons de la lampe) n'est pas vu : la lampe revient au dernier état écrit.
+hors de ce script (app du fabricant, boutons de la lampe) n'est pas vu : la lampe revient au dernier état écrit.
 
 ## Sécurité
 

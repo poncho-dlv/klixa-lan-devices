@@ -1,14 +1,14 @@
-# Spécification technique — pilotage des lampes SmallRig RM75
+# Spécification technique — pilotage des lampes LED Bluetooth Mesh (protocole Lq)
 
 Document d'implémentation pour un client Bluetooth Mesh autonome (Node/TypeScript
-ou Python) capable de provisionner et piloter des lampes SmallRig RM75 sans passer
-par l'app SmallGoGo.
+ou Python) capable de provisionner et piloter des lampes LED Bluetooth Mesh (protocole Lq) sans passer
+par l'app mobile du fabricant.
 
 Sources : décompilation de `com.zzcyi.bluetoothled` 2.2.5 (jadx 1.5.1), spécification
-Bluetooth Mesh Profile 1.0.1, observations nRF Connect sur matériel réel.
+Bluetooth Mesh Profile 1.0.1, observations au scanner BLE sur matériel réel.
 
 Les points marqués **[À VÉRIFIER]** sont des inférences non confirmées
-empiriquement. Le format Lq décrit au §9 a depuis été confirmé dans SmallGoGo 2.2.5.
+empiriquement. Le format Lq décrit au §9 a depuis été confirmé dans l'app du fabricant (v2.2.5).
 
 > Implémentation compagnon : `src/integrations/smallrig/`. Voir §12 pour l'état des
 > vérifications matérielles au moment de l'implémentation initiale.
@@ -17,10 +17,10 @@ empiriquement. Le format Lq décrit au §9 a depuis été confirmé dans SmallGo
 
 ## 1. Vue d'ensemble
 
-La RM75 est un nœud Bluetooth Mesh. Le fabricant réel est Shenzhen Leqi Network
-Technology (SmallRig est le distributeur), la stack radio est Realtek. L'hypothèse
-initiale plaçait tout sous le Company ID Realtek `0x005D` ; la Composition Data
-capturée sur une RM75 réelle (§12 point 4) montre que ce n'est vrai que pour deux
+La lampe est un nœud Bluetooth Mesh. Son fabricant réel n'est pas la marque qui la
+distribue, et la stack radio est celle du fondeur de la puce. L'hypothèse
+initiale plaçait tout sous le Company ID du fondeur `0x005D` ; la Composition Data
+capturée sur une lampe réelle (§12 point 4) montre que ce n'est vrai que pour deux
 modèles génériques de la stack — le modèle de contrôle Lq est déclaré sous le CID
 propre au fabricant.
 
@@ -28,7 +28,7 @@ propre au fabricant.
 | --- | --- |
 | Company ID (CID) du nœud (en-tête Composition Data) | `0x03F6` |
 | Vendor model de contrôle (DATATRANS_SERVER, sur la lampe) | `0x100003F6` (ModelID `0x1000`, CID `0x03F6`) |
-| Modèles génériques Realtek présents mais non utilisés | `0x0000005D`, `0x0001005D` (CID `0x005D`, stack Realtek) |
+| Modèles génériques du fondeur présents mais non utilisés | `0x0000005D`, `0x0001005D` (CID `0x005D`, stack du fondeur) |
 | Transport | PB-GATT (provisioning) puis GATT Proxy (contrôle) |
 | Rôle à implémenter | Provisioner + Configuration Client + Vendor Client |
 
@@ -40,7 +40,7 @@ la lampe accepte n'importe quel message correctement chiffré.
 
 ```
 Commande applicative          →  33 04 00 00 00 64 64
-+ opcode data SmallGoGo       →  24 | 33 04 00 00 00 64 64
++ opcode data app fabricant      →  24 | 33 04 00 00 00 64 64
 = Access Payload
   → chiffrement AppKey (AES-CCM, TransMIC 4o)
 Upper Transport PDU
@@ -504,14 +504,14 @@ CoreMeshAdapter.meshSendVendorModelData(
 ```
 
 et `meshSendVendorModelData` concatène littéralement l'opcode byte[] puis la trame
-avant l'appel natif. L'Access Payload utilisé par SmallGoGo est donc :
+avant l'appel natif. L'Access Payload utilisé par l'app du fabricant est donc :
 
 ```
 24 | 33 04 00 00 00 64 64
 ```
 
 La variante historique `E4 5D 00` était une inférence erronée et ne doit plus être
-émise. Le fonctionnement radio reste à confirmer sur RM75 réel, mais le format de
+émise. Le fonctionnement radio reste à confirmer sur lampe réelle, mais le format de
 l'application Android n'est plus ambigu.
 
 ### Table des commandes
@@ -650,7 +650,7 @@ l'app cherche ces marqueurs et tronque avant. Prévois le cas.
   DevKey + adresse unicast + Device UUID + nombre d'éléments.
 - Format recommandé : le **Mesh Configuration Database (CDB)** JSON du SIG. C'est
   celui qu'utilise l'app (Gson, champs `netKeys` / `appKeys` / `nodes`), c'est
-  celui qu'exporte nRF Mesh, et ça te donne l'interopérabilité gratuitement.
+  celui qu'exportent les applis de provisioning Mesh courantes, et ça te donne l'interopérabilité gratuitement.
 
 ---
 
@@ -675,11 +675,11 @@ sont les plus coûteux à diagnostiquer plus tard. Prends le temps.
 
 | # | Point | Impact | Comment vérifier | État côté implémentation compagnon |
 |---|---|---|---|---|
-| 1 | Préfixe data Lq (§9) | Moyen | Capture radio RM75 | `[0x24][trame Lq]` confirmé dans SmallGoGo 2.2.5 ; validation radio encore requise |
+| 1 | Préfixe data Lq (§9) | Moyen | Capture radio d'une lampe | `[0x24][trame Lq]` confirmé dans l'app du fabricant (v2.2.5) ; validation radio encore requise |
 | 2 | Méthode d'authentification OOB | Moyen | Lire les Capabilities lors du provisioning | Capabilities validées puis No OOB explicite ; aucune protection MITM revendiquée |
 | 3 | Nombre d'éléments du nœud | Faible | Capabilities + Composition Data | Alloué dynamiquement depuis les Capabilities reçues |
 | 4 | Présence du vendor model `0x100003F6` | Moyen | Composition Data Get page 0 | Corrigé après capture radio réelle (hypothèse initiale `0x0004005D` erronée) ; vérifiée strictement, bind et commandes ciblent l'élément qui le porte |
-| 5 | Longueurs exactes des payloads FX | Faible | Test empirique par mode | Formats confirmés dans `LqFx` de SmallGoGo ; validation radio encore requise |
+| 5 | Longueurs exactes des payloads FX | Faible | Test empirique par mode | Formats confirmés dans `LqFx` de l'app du fabricant ; validation radio encore requise |
 
 Les échanges GATT, le filtre Proxy et les temporisations doivent encore être validés
 sur lampe réelle malgré les tests déterministes du compagnon.

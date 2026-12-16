@@ -1,14 +1,14 @@
 # Machine à fumée (relais électronique)
 
-Un Raspberry Pi ferme un **relais** pendant une durée bornée pour déclencher une machine à fumée. Klixa
+Un nano-ordinateur Linux ferme un **relais** pendant une durée bornée pour déclencher une machine à fumée. Klixa
 envoie l'ordre — depuis la console, une automatisation (follow, raid, récompense, commande de chat…) — via
-le compagnon. Le script se connecte au compagnon : **aucun port à ouvrir sur le Pi**.
+le compagnon. Le script se connecte au compagnon : **aucun port à ouvrir sur la carte**.
 
 ## Matériel
 
-- Un Raspberry Pi (ou compatible `gpiozero`) sur le même réseau local que le PC du compagnon.
+- Un nano-ordinateur Linux à GPIO (compatible `gpiozero`) sur le même réseau local que le PC du compagnon.
 - Un **module relais** (entrée logique 3,3 V, actif haut) : `IN` sur le **GPIO 17** (BCM, broche physique 11),
-  alimentation `VCC`/`GND` du module sur le Pi. La broche se change avec `SMOKE_GPIO_PIN`.
+  alimentation `VCC`/`GND` du module sur la carte. La broche se change avec `SMOKE_GPIO_PIN`.
 - Le contact du relais se câble **en parallèle du bouton de la télécommande filaire** de la machine (basse
   tension), pas sur le secteur. Ne commutez le 230 V que si vous savez le faire en sécurité.
 

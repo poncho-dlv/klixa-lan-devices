@@ -1,4 +1,4 @@
-# SmallGoGo 2.2.5 — protocole de contrôle des lampes SmallRig
+# App du fabricant (v2.2.5) — protocole de contrôle des lampes LED Bluetooth Mesh
 
 Résultat de la décompilation de `com.zzcyi.bluetoothled` (XAPK 2.2.5), jadx 1.5.1.
 
@@ -11,9 +11,9 @@ caractéristique GATT. Elle utilise une **stack Bluetooth Mesh complète** :
 
 | Élément | Valeur |
 |---|---|
-| SDK mesh | `com.iton.meshlib.rtk` (ITON) au-dessus de `com.realsil.sdk.mesh` (Realtek) |
+| SDK mesh | `com.iton.meshlib.rtk` au-dessus de `com.realsil.sdk.mesh` (SDK du fondeur de la puce) |
 | Wrapper applicatif | `com.zzcyi.bluetoothled.mesh.FuMeshManager` |
-| Company ID | `0x005D` (Realtek Semiconductor) |
+| Company ID | `0x005D` (fondeur de la puce radio) |
 | Vendor model serveur | `0x0004005D` (`MESH_MODEL_DATATRANS_SERVER = 262237`) |
 | Vendor model client | `0x0005005D` (`MESH_MODEL_DATATRANS_CLIENT = 327773`) |
 | Modèle CWRGB serveur | `0x0001005D` (`MESH_MODEL_LIGHT_CWRGB_SERVER = 65629`) |
@@ -158,7 +158,7 @@ AppKey + adresses unicast sans toucher au firmware.
 
 ## 7. Pistes d'implémentation
 
-1. **BlueZ `bluetooth-meshd` + D-Bus** sur Linux (Raspberry Pi / mini-PC).
+1. **BlueZ `bluetooth-meshd` + D-Bus** sur Linux (nano-ordinateur ou mini-PC).
    Provisionner les lampes depuis Python, puis envoyer les messages vendor.
    Le plus propre, mais BlueZ mesh est capricieux à configurer.
 
@@ -171,7 +171,7 @@ AppKey + adresses unicast sans toucher au firmware.
    expose du HTTP/MQTT vers le PC. C'est de loin le meilleur ratio effort/fiabilité
    pour une intégration stream, et ça règle aussi la question de la portée.
 
-4. **Vérification préalable en 2 minutes** : ouvrir nRF Connect près d'une RM75.
+4. **Vérification préalable en 2 minutes** : ouvrir un scanner BLE (appli mobile) près d'une lampe.
    - Si elle annonce `0x1827` (Mesh Provisioning) ou `0x1828` (Mesh Proxy) → mesh confirmé.
    - Si elle expose le service `00007fd3-…` avec la caractéristique `00007fcb-…`
      (constantes `BleSppGattAttributes` encore présentes dans l'app), il existe
